@@ -1,0 +1,177 @@
+[
+  {
+    "slug": "electrical-infrastructure-power-equipment",
+    "name": "Electrical Infrastructure & Power Equipment",
+    "naics_codes": ["3353", "3359"],
+    "category_type": "naics_sector",
+    "description": "Switchgear, transformers, power distribution hardware, and grid modernization components."
+  },
+  {
+    "slug": "specialty-commercial-industrial-contractors",
+    "name": "Commercial Electrical, Mechanical & Mission-Critical Contractors",
+    "naics_codes": ["238210", "238220"],
+    "category_type": "naics_sector",
+    "description": "Specialty MEP and mission-critical contractors executing industrial, healthcare, grid, and facility projects."
+  },
+  {
+    "slug": "data-center-supply-chain-facility-ops",
+    "name": "Data Center Construction, Cooling & Facility Operations",
+    "naics_codes": ["518210", "236220", "333415"],
+    "category_type": "custom_cross_naics",
+    "description": "Compute infrastructure buildout, thermal management, commissioning, and critical facility maintenance."
+  },
+  {
+    "slug": "commercial-insurance-mgas-specialty-distribution",
+    "name": "Commercial Insurance Brokers, MGAs & Specialty Distribution",
+    "naics_codes": ["524210", "524298"],
+    "category_type": "naics_sector",
+    "description": "Independent commercial brokerages, managing general agents, wholesale intermediaries, and program administrators."
+  },
+  {
+    "slug": "outpatient-specialty-healthcare-practices",
+    "name": "Outpatient & Specialty Healthcare Practices",
+    "naics_codes": ["621111", "621210", "621340", "621498"],
+    "category_type": "naics_sector",
+    "description": "Physical/occupational/speech therapy groups, specialty clinics, dental/ortho groups, and ambulatory care centers."
+  },
+  {
+    "slug": "healthcare-revenue-cycle-practice-services",
+    "name": "Healthcare Revenue-Cycle, Billing & Practice Management Services",
+    "naics_codes": ["541611", "561110", "621999"],
+    "category_type": "custom_cross_naics",
+    "description": "Medical billing, credentialing, scheduling, compliance, and MSO administrative operations."
+  },
+  {
+    "slug": "advanced-specialty-manufacturing",
+    "name": "Advanced & Specialty Manufacturing",
+    "naics_codes": ["332", "333"],
+    "category_type": "naics_sector",
+    "description": "Fabricated metal products, custom machinery, precision manufacturing, and industrial equipment makers."
+  },
+  {
+    "slug": "industrial-automation-systems-integrators",
+    "name": "Industrial Automation, Controls & Systems Integrators",
+    "naics_codes": ["334513", "541330", "333994"],
+    "category_type": "custom_cross_naics",
+    "description": "Robotics, PLC/SCADA integration, line automation, and production technology engineering firms."
+  },
+  {
+    "slug": "industrial-maintenance-field-services",
+    "name": "Industrial Maintenance, Repair & Field Service Organizations",
+    "naics_codes": ["811310"],
+    "category_type": "naics_sector",
+    "description": "Commercial and industrial machinery repair, millwrights, preventative maintenance, and inspection services."
+  },
+  {
+    "slug": "wholesale-specialty-industrial-distribution",
+    "name": "Wholesale & Specialty Industrial Distribution",
+    "naics_codes": ["4238", "4236"],
+    "category_type": "naics_sector",
+    "description": "B2B distributors of electrical, HVAC, industrial supplies, safety gear, and mechanical components."
+  },
+  {
+    "slug": "third-party-logistics-cold-chain-warehousing",
+    "name": "Third-Party Logistics (3PL), Cold Chain & Warehousing",
+    "naics_codes": ["493110", "493120", "488510"],
+    "category_type": "naics_sector",
+    "description": "Contract warehousing, refrigerated storage, freight brokerage, and fulfillment operations."
+  },
+  {
+    "slug": "automotive-tier-suppliers-components",
+    "name": "Automotive Supply Chain & Tier-2/3 Component Manufacturers",
+    "naics_codes": ["3363"],
+    "category_type": "naics_sector",
+    "description": "Motor vehicle parts, stamping, tooling, plastics, and sub-assembly suppliers."
+  },
+  {
+    "slug": "community-regional-banking-lending-ops",
+    "name": "Community & Regional Banking Operations & Lending Services",
+    "naics_codes": ["522110", "522292", "522390"],
+    "category_type": "naics_sector",
+    "description": "FDIC-insured community/regional banks, commercial lending operations, and back-office service vendors."
+  },
+  {
+    "slug": "commercial-property-facility-management",
+    "name": "Commercial Property, Facility & Association Management",
+    "naics_codes": ["531312", "561210"],
+    "category_type": "naics_sector",
+    "description": "Commercial real estate management, integrated facilities support, and multi-community HOA management firms."
+  },
+  {
+    "slug": "environmental-water-civil-infrastructure",
+    "name": "Environmental, Water/Wastewater & Civil Infrastructure Services",
+    "naics_codes": ["237110", "541620", "562910"],
+    "category_type": "custom_cross_naics",
+    "description": "Utility construction, remediation, stormwater/wastewater engineering, and environmental compliance firms."
+  },
+  {
+    "slug": "engineering-surveying-aec-consultancies",
+    "name": "Engineering, Surveying & AEC Technical Consultancies",
+    "naics_codes": ["541330", "541370", "541310"],
+    "category_type": "naics_sector",
+    "description": "Civil, structural, MEP engineering, geospatial surveying, and permitting/commissioning firms."
+  },
+  {
+    "slug": "food-beverage-processing-packaging",
+    "name": "Food & Beverage Processing & Packaging Operations",
+    "naics_codes": ["311", "3121"],
+    "category_type": "naics_sector",
+    "description": "Regional food manufacturers, co-packers, bakeries, protein processors, and beverage producers."
+  },
+  {
+    "slug": "managed-it-cybersecurity-service-providers",
+    "name": "Managed IT & Cybersecurity Service Providers (MSPs/MSSPs)",
+    "naics_codes": ["541513", "541512", "541519"],
+    "category_type": "naics_sector",
+    "description": "Outsourced IT operations, security compliance, identity management, and infrastructure resilience providers."
+  },
+  {
+    "slug": "pharma-lab-medical-device-manufacturing",
+    "name": "Pharmaceutical, Lab & Medical Device Sub-Manufacturing",
+    "naics_codes": ["325412", "339112", "621511"],
+    "category_type": "naics_sector",
+    "description": "Contract pharma/biotech manufacturing, diagnostic labs, and surgical/medical instrument producers."
+  },
+  {
+    "slug": "commercial-fleet-heavy-equipment-rental",
+    "name": "Commercial Fleet, Heavy Equipment & Rental Operations",
+    "naics_codes": ["532412", "532120"],
+    "category_type": "naics_sector",
+    "description": "Construction/industrial equipment rental, commercial truck leasing, and fleet maintenance operators."
+  },
+  {
+    "slug": "pe-backed-commercial-home-trade-rollups",
+    "name": "Multi-Location Trade & Field-Service Roll-Ups (HVAC, Plumbing, Fire/Safety)",
+    "naics_codes": ["238220", "561720", "561621"],
+    "category_type": "custom_cross_naics",
+    "description": "Acquisitive regional service platforms consolidating independent HVAC, fire/life-safety, and building-service operators."
+  },
+  {
+    "slug": "live-events-touring-production-rights-ops",
+    "name": "Live Events, Production Logistics, Media & Rights Administration",
+    "naics_codes": ["7113", "5122", "532490"],
+    "category_type": "custom_cross_naics",
+    "description": "Touring/event staging, AV equipment logistics, venue operations, and royalty/rights administration."
+  },
+  {
+    "slug": "accounting-tax-audit-advisory-firms",
+    "name": "Accounting, Tax, Audit & Specialty Business Advisory Firms",
+    "naics_codes": ["541211", "541219"],
+    "category_type": "naics_sector",
+    "description": "Regional CPA firms, fractional CFO practices, specialty tax/valuation, and outsourced accounting providers."
+  },
+  {
+    "slug": "defense-aerospace-precision-subcontracting",
+    "name": "Defense & Aerospace Subcontracting & Precision Machining",
+    "naics_codes": ["3364", "332710"],
+    "category_type": "custom_cross_naics",
+    "description": "Tier-2/3 defense manufacturing, CNC machining, testing, and compliant component suppliers."
+  },
+  {
+    "slug": "emerging-frontier-hardware-autonomous-ops",
+    "name": "Emerging Frontier Hardware & Commercial Drone Operations",
+    "naics_codes": ["336411", "541370"],
+    "category_type": "custom_cross_naics",
+    "description": "Unmanned aviation operators, aerial survey and mapping services, and frontier field hardware."
+  }
+]

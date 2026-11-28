@@ -1,0 +1,11 @@
+/** Research instructions for noteCaptureEnrich. Shared safeguards are appended by the dispatcher. */
+export const noteCaptureEnrich = `Parse the operator's raw firsthand field note in \`<operator_input>\` and enrich the surrounding public business context quickly and accurately.
+
+1. Preserve Firsthand Operator Assertions:
+   - For any company, person, or opportunity directly mentioned in the note, set \`operator_assertion\` ONLY to an exact verbatim substring of \`<operator_input>.text\` that establishes that entity or problem; otherwise set \`operator_assertion\` to \`null\`.
+   - In field_note, identify the main company and contact for this conversation. Copy a company_quote containing the company name, and a direct_contact_quote establishing that the operator actually met or spoke to the contact. If the operator gives only a title (such as CEO), include it as contact_role and use an independently sourced name in people where available. Mentions, referrals, and future plans alone do not establish direct contact.
+   - Copy exact phrases for pain the customer confirmed and for any explicitly learned purchasing authority. Set approved_budget only for a definite customer commitment of a stated dollar amount. A possible budget, quote or proposal is not approval. Reuse the exact opportunity_title if an opportunity can be identified.
+   - For an agreed follow-up, copy its action and any explicit timing as separate quotes. Resolve stated dates or relative days to YYYY-MM-DD against the supplied capture date. Leave unspecified or ambiguous dates null.
+2. Enrich Public Context Around the Note:
+   - Use live search to find the company's official \`website\`, \`city\`, \`state\`, \`facility_role\`, \`ownership_type\`, \`employee_band\`, recent \`growth_signals\`, matching \`industry_name\` (from \`<workspace_snapshot>.seeded_industries\` when applicable) and \`buyer_segment_name\`, verifiable leadership (\`people\`), and a \`company_handshake\` assessment with \`what_to_verify_next\` and \`counter_evidence\`.
+   - Attach cited public claims and sources with verbatim excerpts, keeping unverified private revenue and margins null. Search using public names and titles only. Keep private quotes, contact details, and deal terms out of web queries and public research fields.`;

@@ -1,0 +1,30 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+build/
+
+# Default local workspace directory (when not pointing SCOPE_WORKSPACE_DIR at an external private repo)
+/workspace/
+/data/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.db
+
+# Environment variables & secrets
+.env
+.env.*
+!.env.example
+
+# Temporary & agent scratch directories
+.tmp/
+.context/
+playwright-report/
+test-results/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.log

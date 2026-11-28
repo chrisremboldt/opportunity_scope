@@ -1,0 +1,20 @@
+[
+  {
+    "name": "Paid Operational Diagnostic Sprint",
+    "offering_type": "diagnostic_advisory",
+    "typical_price_min_usd": 4000,
+    "typical_price_max_usd": 10000,
+    "typical_duration_weeks": 2,
+    "solo_deliverable": true,
+    "description": "Two-week on-site and stakeholder audit identifying margin leaks, bottlenecks, and a 90-day execution roadmap."
+  },
+  {
+    "name": "Process & Systems Implementation Project",
+    "offering_type": "project_service",
+    "typical_price_min_usd": 12000,
+    "typical_price_max_usd": 35000,
+    "typical_duration_weeks": 6,
+    "solo_deliverable": true,
+    "description": "Hands-on rollout of standardized workflows, playbooks, tooling, and team Accountability."
+  }
+]

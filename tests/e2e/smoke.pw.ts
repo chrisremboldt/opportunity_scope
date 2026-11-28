@@ -1,0 +1,146 @@
+import { test, expect } from '@playwright/test';
+import type { IndustryResearch } from '../../src/shared/types';
+
+test('onboarding and the initialized workbench', async ({ page, request }) => {
+ const errors: string[] = [];
+ page.on('pageerror', error => errors.push(error.message));
+ page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+ await page.goto('/');
+ await expect(page.getByRole('heading', { name: 'Make it yours.' })).toBeVisible();
+ await expect(page.getByLabel('Home city')).toBeVisible();
+ // A queued onboarding failure remains visible and leaves the form available to retry.
+ await page.route('**/api/workspace/onboard', route => route.fulfill({ status: 202, json: { id: 'test-onboarding' } }));
+ await page.route('**/api/runs', route => route.fulfill({ status: 200, json: [{ id: 'test-onboarding', status: 'failed', error_message: 'Authentication required' }] }));
+ await page.getByLabel('Your name').fill('Example Operator');
+ await page.getByLabel('Home city').fill('Example City');
+ await page.getByLabel('State', { exact: true }).fill('TX');
+ await page.getByLabel('ZIP code').fill('78701');
+ await page.getByLabel('What do you do, and what kind of work are you looking for?').fill('Independent operations advisor');
+ await page.getByRole('button', { name: 'Build my workspace' }).click();
+ await expect(page.getByRole('status')).toContainText('Setup failed: Authentication required');
+ await page.unroute('**/api/workspace/onboard'); await page.unroute('**/api/runs');
+ await page.getByRole('button', { name: 'Load example template' }).click();
+ await expect(page.getByRole('heading', { name: 'Today’s briefing.' })).toBeVisible();
+ await expect(page.getByText('Central Texas', { exact: true })).toBeVisible();
+ const created = await request.post('/api/pursuits', { data: { name: 'Example Company', city: 'Example City', facility_role: 'hq', operator_status: 'pinned' } });
+ expect(created.ok()).toBeTruthy();
+ await page.reload();
+ await page.getByRole('button', { name: 'Macro & Profit Pools' }).click();
+ await expect(page.getByRole('heading', { name: 'Industries' })).toContainText('25');
+ await expect(page.getByRole('img', { name: 'Industry growth and financial health plot' })).toBeVisible();
+ const industries = await (await request.get('/api/industries')).json() as { id: string; name: string; research: IndustryResearch }[];
+ const industry = industries.find(row => row.name.startsWith('Electrical Infrastructure'))!;
+ const research = { ...industry.research };
+ const dispatched: unknown[] = [];
+ await page.route(/\/api\/industries(?:\/[^/?]+)?$/, async route => {
+   const response = await route.fetch();
+   const data = await response.json();
+   if (Array.isArray(data)) {
+     const target = data.find(row => row.id === industry.id);
+     if (target) target.research = research;
+   } else if (data.industry?.id === industry.id) {
+     data.industry.research = research;
+   }
+   await route.fulfill({ response, json: data });
+ });
+ await page.route('**/api/runs/trigger', async route => {
+   const payload = route.request().postDataJSON();
+   dispatched.push(payload);
+   if (payload.playbook === 'macroScan') research.scanned = true;
+   if (payload.playbook === 'industryDeepDive') {
+     research.deepDive = true;
+     research.valueChainNodes = 3;
+   }
+   if (payload.playbook === 'localMarketHunt') research.localHuntCompleted = true;
+   await route.fulfill({ status: 202, json: { id: `smoke-run-${dispatched.length}` } });
+ });
+ const industryButton = page.getByRole('button', { name: industry.name, exact: true });
+ const industryRow = page.locator('.industry-row').filter({ has: industryButton });
+ await expect(industryRow).toContainText('Unsearched');
+ await industryButton.click();
+ await expect(page.getByRole('heading', { name: 'Value chain & profit pools' })).toBeVisible();
+ const steps = page.getByRole('list', { name: `Research steps for ${industry.name}` });
+ const scan = steps.getByRole('button', { name: 'Scan this industry' });
+ const deepDive = steps.getByRole('button', { name: 'Run deep dive & map value chain' });
+ const hunt = steps.getByRole('button', { name: 'Find local opportunities' });
+ await expect(deepDive).toBeDisabled();
+ await expect(hunt).toBeDisabled();
+ await scan.click();
+ await expect(deepDive).toBeEnabled();
+ await expect(hunt).toBeDisabled();
+ await deepDive.click();
+ await expect(industryRow).toContainText('3 roles');
+ const coverageFilter = page.getByLabel('Filter by research coverage');
+ await coverageFilter.selectOption('ready');
+ await expect(industryRow).toBeVisible();
+ await hunt.click();
+ await expect(industryRow).toHaveCount(0);
+ await coverageFilter.selectOption('all');
+ await expect(industryRow).toContainText('0 found');
+ expect(dispatched).toEqual(['macroScan', 'industryDeepDive', 'localMarketHunt'].map(playbook => ({
+   playbook, input: { industry_id: industry.id },
+ })));
+ await coverageFilter.selectOption('unsearched');
+ await expect(industryRow).toHaveCount(0);
+ await coverageFilter.selectOption('all');
+ await expect(industryRow).toBeVisible();
+ await page.unroute('**/api/runs/trigger');
+ await page.unroute(/\/api\/industries(?:\/[^/?]+)?$/);
+ await page.getByRole('button', { name: 'Evidence ↗' }).first().click();
+ await expect(page.getByRole('dialog', { name: 'Evidence' })).toBeVisible();
+ await page.getByRole('button', { name: 'Close Evidence' }).click();
+ await page.getByLabel('Command type').selectOption('note');
+ await page.getByLabel('Research or log a note').fill('Met a local owner and discussed scheduling.');
+ await page.getByRole('button', { name: 'Send command' }).click();
+ await expect(page.getByRole('status').filter({ hasText: 'Note captured.' })).toBeVisible();
+ await page.getByRole('button', { name: 'Pursuits', exact: true }).click();
+ await page.getByRole('button', { name: /Example Company/ }).click();
+ await expect(page.getByText('PURSUIT DOSSIER')).toBeVisible();
+ await expect(page.getByRole('heading', { name: 'People & access' })).toBeVisible();
+ // A failed save must not discard a private note.
+ await page.route('**/api/pursuits/*', route => route.request().method() === 'PATCH' ? route.fulfill({ status: 200, contentType: 'application/json', body: 'not-json' }) : route.continue());
+ await page.getByLabel('Private pursuit notes').fill('Met the owner at a local event.');
+ await page.getByRole('button', { name: 'Save note' }).click();
+ await expect(page.getByRole('alert')).toBeVisible();
+ await expect(page.getByLabel('Private pursuit notes')).toHaveValue('Met the owner at a local event.');
+ await page.unroute('**/api/pursuits/*');
+ await page.getByRole('button', { name: 'Save note' }).click();
+ await expect(page.getByText('Met the owner at a local event.')).toBeVisible();
+ await page.getByText('Add a person').click();
+ await page.getByLabel('Person name').fill('Taylor Contact');
+ await page.getByLabel('Person role').fill('Owner');
+ await page.getByRole('button', { name: 'Add person' }).click();
+ await expect(page.locator('strong').filter({ hasText: 'Taylor Contact' }).first()).toBeVisible();
+ const companyId = (await created.json()).id as string;
+ await page.getByText('Add an introduction path').click();
+ await page.getByLabel('Path contact').selectOption({ label: 'Taylor Contact' });
+ await page.getByLabel('Path context').fill('Shared colleague');
+ await page.getByRole('button', { name: 'Save path' }).click();
+ await expect(page.getByText('Shared colleague')).toBeVisible();
+ const dossier = await (await request.get(`/api/pursuits/${companyId}/dossier`)).json();
+ expect(dossier.relationships[0].path_status).toBe('possible');
+ await page.reload();
+ await page.getByRole('button', { name: 'Events & Network' }).click();
+ await expect(page.locator('strong').filter({ hasText: 'Taylor Contact' }).first()).toBeVisible();
+ await expect(page.getByText('Owner', { exact: true })).toBeVisible();
+ await page.getByRole('button', { name: 'Pursuits', exact: true }).click();
+ await page.getByRole('button', { name: /Example Company/ }).click();
+ await expect(page.getByText('Shared colleague')).toBeVisible();
+ await expect(page.getByText('direct warm · possible')).toBeVisible();
+ await page.getByRole('button', { name: /collected/ }).click();
+ await expect(page.getByRole('dialog', { name: 'Cash ledger' })).toContainText('$1,000');
+ await page.getByText('Record financial activity').click();
+ await page.getByLabel('Activity type').selectOption('invoice_sent');
+ await page.getByLabel('Amount in USD').fill('200');
+ await page.getByRole('button', { name: 'Save activity' }).click();
+ await expect(page.getByRole('dialog', { name: 'Cash ledger' }).getByText('$200')).toBeVisible();
+ const ledger = await (await request.get('/api/ledger')).json(); expect(ledger.cash_collected).toBe(0);
+ await page.getByRole('button', { name: 'Close Cash ledger' }).click();
+ await page.getByRole('button', { name: 'Profile and weights' }).click();
+ const profileDialog = page.getByRole('dialog', { name: 'Profile & weights' });
+ await expect(profileDialog).toContainText('Alex Example');
+ await expect(profileDialog).toContainText('Capabilities (2)');
+ await expect(profileDialog).toContainText('Commercial offerings (2)');
+ await page.getByRole('button', { name: 'Close Profile & weights' }).click();
+ expect(errors).toEqual([]);
+});
