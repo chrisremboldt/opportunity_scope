@@ -68,7 +68,7 @@ If the human is asking to **install, set up, configure, onboard, or run Opportun
 - **Headless Research Adapter (`src/codex/adapter.ts`):**
   - **Claude Code:** `claude -p --output-format stream-json --verbose --json-schema <schema> --effort <level> --tools WebSearch,WebFetch,Read,Glob,Grep --allowedTools WebSearch,WebFetch,Read,Glob,Grep --permission-mode dontAsk --strict-mcp-config --setting-sources '' --disable-slash-commands --no-session-persistence` (with `--resume <session_id>` and session persistence enabled for copilot threads).
   - **Codex CLI:** Headless structured schema execution (`codex exec` with `--output-schema <schemaPath>` and web search enabled).
-  - **Antigravity CLI:** `agy --output-format stream-json --json-schema <schemaPath> --disable-slash-commands --sandbox -p <prompt>` (with `--conversation <id>` for copilot threads). Never pass `--dangerously-skip-permissions`; a run whose web requests were all skipped for lack of approval is failed, not saved.
+  - **Antigravity CLI:** `agy --output-format stream-json --json-schema <schemaPath> --disable-slash-commands --sandbox --settings <run-only permissions> -p <prompt>` (with `--conversation <id>` for copilot threads). The run-only permissions deny `command(*)` and `write_file(*)`. Never pass `--dangerously-skip-permissions`; a run whose web requests were all blocked is failed, not saved.
 
 ### Anti-Bloat Testing & Verification Rules
 

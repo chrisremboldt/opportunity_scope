@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { bootstrapWorkspace } from '../src/db/bootstrap';
 import { upsertRecord } from '../src/db/upsert';
 import { createRunner } from '../src/codex/runner';
-import { agentHealth, claudeHealth, executeClaudeWithMeta, toCodexJsonSchema } from '../src/codex/adapter';
+import { agentHealth, claudeHealth, executeClaudeWithMeta, resolveSearchRedirects, toCodexJsonSchema } from '../src/codex/adapter';
 import { fetchCensusCbp, fetchCensusCbpForScope } from '../src/ingest/censusCbp';
 import { runScopeCli } from '../src/cli/scope';
 import { handleMcpRequest, MCP_TOOLS } from '../src/mcp/server';
@@ -15,14 +15,16 @@ import { registerOmnibarRoutes } from '../src/server/routes/omnibar';
 import { registerPursuitRoutes } from '../src/server/routes/pursuits';
 import { registerBriefingRoutes } from '../src/server/routes/briefing';
 
-const saved = Object.fromEntries(['CLAUDE_BIN','FAKE_CLAUDE_OUTPUT','FAKE_CLAUDE_ARGS','FAKE_CLAUDE_PROMPT','SCOPE_AGENT_PROVIDER','CODEX_BIN','CODEX_API_KEY','FAKE_CODEX_OUTPUT','FAKE_CODEX_ARGS','FAKE_CODEX_PROMPT','FAKE_CODEX_FAIL_ONCE_FILE','AGY_BIN','AGY_MODEL','FAKE_AGY_OUTPUT','FAKE_AGY_ARGS','FAKE_AGY_PROMPT','FAKE_AGY_SIGNED_OUT','FAKE_AGY_DENY_WEB','FAKE_AGY_FAIL_ONCE_FILE'].map(key=>[key,process.env[key]]));
+const saved = Object.fromEntries(['CLAUDE_BIN','FAKE_CLAUDE_OUTPUT','FAKE_CLAUDE_ARGS','FAKE_CLAUDE_PROMPT','SCOPE_AGENT_PROVIDER','CODEX_BIN','CODEX_API_KEY','FAKE_CODEX_OUTPUT','FAKE_CODEX_ARGS','FAKE_CODEX_PROMPT','FAKE_CODEX_FAIL_ONCE_FILE','AGY_BIN','AGY_MODEL','FAKE_AGY_OUTPUT','FAKE_AGY_ARGS','FAKE_AGY_PROMPT','FAKE_AGY_SIGNED_OUT','FAKE_AGY_DENY_WEB','FAKE_AGY_QUOTA','FAKE_AGY_FAIL_ONCE_FILE'].map(key=>[key,process.env[key]]));
 afterEach(()=>{ for (const [k,v] of Object.entries(saved)) if(v===undefined) delete process.env[k]; else process.env[k]=v; });
 const research = () => ({ summary:'Found a cited lead', sources:[{title:'Company site',url:'https://example.com/about',publisher:'Example',source_category:'company_site',excerpt:'Example Works operates locally from Metro, XY.'}], industries:[], value_chain_nodes:[], buyer_segments:[], companies:[{operator_assertion:null as string | null,name:'Example Works',website:'https://example.com',city:'Metro',state:'XY',industry_name:null,buyer_segment_name:null,geographic_tier:null,estimated_drive_minutes:null,ownership_type:'unknown',employee_band:null,growth_signals:[],systems_or_ops_notes:null,facility_role:'operating_site_unknown_authority',local_purchasing_authority:'unknown',revenue_band:null,financial_health_signal:'unknown',why_now_summary:'Possible demand',disconfirming_notes:'Budget unverified',source_url:'https://example.com/about'}], people:[], opportunities:[], networking_orgs:[], events:[], claims:[{statement:'The company operates locally',claim_type:'observed_fact',polarity:'supporting',source_url:'https://example.com/about',subject_type:'company',subject_name:'Example Works'}], assessments:[] });
 const onboarding = { summary:'Workspace ready', profile:{name:'Sample',headline:null,bio_summary:'Operations',sales_background:null,domain_and_delivery_background:null,home_city:'Metro',home_state:'XY',home_country:'US',origin_zip:'11111',home_region_label:'Metro Region',cbsa_code:null,tier1_cities:['Metro'],tier2_cities:[],tier3_cities:[],min_engagement_usd:1,target_engagement_usd:2,spendable_bd_budget_usd:3},capabilities:[{name:'Operations',category:'operations',kind:'delivery',proficiency:4,evidence_summary:null,transferable_to:null}],offerings:[],local_orgs:[],sources:[] };
 function setup() {
   const workspace=mkdtempSync(join(tmpdir(),'scope-claude-'));
   // An operator's own .env must not choose the provider under test.
-  process.env.SCOPE_AGENT_PROVIDER='auto'; delete process.env.CODEX_BIN; delete process.env.AGY_BIN;
+  process.env.SCOPE_AGENT_PROVIDER='auto'; delete process.env.CODEX_BIN;
+  // Health probes every runner; a machine with a real Antigravity CLI must not be contacted by tests.
+  process.env.AGY_BIN=resolve('tests/fixtures/fake-agy.sh');
   process.env.CLAUDE_BIN=resolve('tests/fixtures/fake-claude.sh');
   process.env.FAKE_CLAUDE_OUTPUT=join(workspace,'fixture.json');
   process.env.FAKE_CLAUDE_ARGS=join(workspace,'args.txt');
@@ -302,7 +304,7 @@ function setupCodex() {
   process.env.CODEX_BIN = resolve('tests/fixtures/fake-codex.sh');
   process.env.CLAUDE_BIN = resolve('tests/fixtures/fake-claude.sh');
   delete process.env.CODEX_API_KEY;
-  delete process.env.AGY_BIN;
+  process.env.AGY_BIN = resolve('tests/fixtures/fake-agy.sh');
   process.env.FAKE_CODEX_OUTPUT = join(workspace, 'fixture.json');
   process.env.FAKE_CODEX_ARGS = join(workspace, 'args.txt');
   process.env.FAKE_CODEX_PROMPT = join(workspace, 'prompt.txt');
@@ -400,7 +402,7 @@ function setupAntigravity() {
   process.env.CLAUDE_BIN = resolve('tests/fixtures/fake-claude.sh');
   delete process.env.CODEX_BIN;
   delete process.env.AGY_MODEL;
-  for (const key of ['FAKE_AGY_SIGNED_OUT', 'FAKE_AGY_DENY_WEB', 'FAKE_AGY_FAIL_ONCE_FILE']) delete process.env[key];
+  for (const key of ['FAKE_AGY_SIGNED_OUT', 'FAKE_AGY_DENY_WEB', 'FAKE_AGY_QUOTA', 'FAKE_AGY_FAIL_ONCE_FILE']) delete process.env[key];
   process.env.FAKE_AGY_OUTPUT = join(workspace, 'fixture.json');
   process.env.FAKE_AGY_ARGS = join(workspace, 'args.txt');
   process.env.FAKE_AGY_PROMPT = join(workspace, 'prompt.txt');
@@ -408,7 +410,7 @@ function setupAntigravity() {
 }
 
 describe('Antigravity CLI provider', () => {
-  test('runs research headlessly with an enforced schema, sandboxed and without blanket approvals', async () => {
+  test('runs research headlessly with an enforced schema, sandboxed, with shell and file writes denied for the run', async () => {
     const workspace = setupAntigravity();
     const { db } = bootstrapWorkspace(workspace);
     try {
@@ -424,13 +426,15 @@ describe('Antigravity CLI provider', () => {
 
       const args = readFileSync(process.env.FAKE_AGY_ARGS!, 'utf8').split('\n');
       expect(args.slice(0, 2)).toEqual(['--output-format', 'stream-json']);
-      for (const flag of ['--json-schema', '--disable-slash-commands', '--sandbox', '-p']) expect(args).toContain(flag);
+      for (const flag of ['--json-schema', '--disable-slash-commands', '--sandbox', '--settings', '-p']) expect(args).toContain(flag);
+      // Run-only permissions: web and workspace reads allowed, shell and writes denied, nothing saved to the user's settings.
+      expect(JSON.parse(args[args.indexOf('--settings') + 1]!)).toEqual({ permissions: { allow: ['read_url(*)', 'read_file(*)'], deny: ['command(*)', 'write_file(*)'] } });
       for (const flag of ['--dangerously-skip-permissions', '--conversation', '--model', '--mode']) expect(args).not.toContain(flag);
       const schemaPath = args[args.indexOf('--json-schema') + 1]!;
       expect(schemaPath).toBe(join(workspace, 'runs', `${id}.schema.json`));
       expect(JSON.stringify(JSON.parse(readFileSync(schemaPath, 'utf8')))).not.toContain('"default"');
       const prompt = readFileSync(process.env.FAKE_AGY_PROMPT!, 'utf8');
-      for (const block of ['<operator_context>', '<geography_context>', '<adaptive_memory>', 'Research this market']) expect(prompt).toContain(block);
+      for (const block of ['Shell commands and file writes are disabled', '<operator_context>', '<geography_context>', '<adaptive_memory>', 'Research this market']) expect(prompt).toContain(block);
       expect(JSON.parse(readFileSync(join(workspace, 'runs', `${id}.output.json`), 'utf8')).summary).toBe('Found a cited lead');
     } finally { db.close(); }
   });
@@ -439,7 +443,7 @@ describe('Antigravity CLI provider', () => {
     setupAntigravity();
     const health = await agentHealth();
     expect(health).toMatchObject({ provider: 'antigravity', ok: true, hasAuth: true, binary: process.env.AGY_BIN });
-    expect(health.version).toContain('Antigravity CLI');
+    expect(health.version).toBe('1.5.24');
     expect(health.providers.claude.version).toContain('Claude Code');
     process.env.FAKE_AGY_SIGNED_OUT = '1';
     expect(await agentHealth()).toMatchObject({ provider: 'antigravity', ok: true, hasAuth: false });
@@ -453,7 +457,7 @@ describe('Antigravity CLI provider', () => {
     expect((await agentHealth()).provider).toBe('antigravity');
   });
 
-  test('resumes a conversation, starts fresh when it cannot, and refuses research that had no web access', async () => {
+  test('resumes a conversation, starts fresh when it cannot, and reports blocked web access, usage limits and sign-out', async () => {
     const workspace = setupAntigravity();
     mkdirSync(join(workspace, 'runs'), { recursive: true });
     const answer = { summary: 'Answer ready', answer: 'Recovered.' };
@@ -468,8 +472,9 @@ describe('Antigravity CLI provider', () => {
     } });
     expect(resumed).toEqual({ output: answer, tokensUsed: 200 });
     expect(sessions).toEqual(['33333333-3333-4333-8333-333333333333']);
-    // One search step arrives as ACTIVE then DONE and is reported once, under the name the progress feed understands.
-    expect(tools).toEqual(['WebSearch']);
+    // Each step arrives as ACTIVE then DONE or ERROR and is reported once, under names the progress feed understands.
+    // The refused curl command does not fail the run: only blocked web tools do.
+    expect(tools).toEqual(['WebSearch', 'Read']);
     const resumeArgs = readFileSync(process.env.FAKE_AGY_ARGS!, 'utf8').split('\n');
     expect(resumeArgs[resumeArgs.indexOf('--conversation') + 1]).toBe('conversation-1');
 
@@ -482,14 +487,27 @@ describe('Antigravity CLI provider', () => {
     // A prompt too long for an argument is handed over as a workspace file.
     const longPrompt = `${'Background detail. '.repeat(8000)}Final instruction.`;
     await executeClaudeWithMeta({ ...request, runId: 'agy-long', prompt: longPrompt });
-    expect(readFileSync(join(workspace, 'runs', 'agy-long.prompt.md'), 'utf8')).toBe(longPrompt);
+    expect(readFileSync(join(workspace, 'runs', 'agy-long.prompt.md'), 'utf8').endsWith(longPrompt)).toBe(true);
     expect(readFileSync(process.env.FAKE_AGY_PROMPT!, 'utf8')).toContain('runs/agy-long.prompt.md');
 
     process.env.FAKE_AGY_DENY_WEB = '1';
-    await expect(executeClaudeWithMeta(request)).rejects.toThrow('read_url(*)');
+    await expect(executeClaudeWithMeta(request)).rejects.toThrow('blocked web access for this run (search_web)');
     delete process.env.FAKE_AGY_DENY_WEB;
+    process.env.FAKE_AGY_QUOTA = '1';
+    await expect(executeClaudeWithMeta(request)).rejects.toThrow('Antigravity usage limit reached: Individual quota reached.');
+    delete process.env.FAKE_AGY_QUOTA;
     process.env.FAKE_AGY_SIGNED_OUT = '1';
     await expect(executeClaudeWithMeta(request)).rejects.toThrow('Antigravity is not signed in');
+
+    // Search citations arrive as temporary redirect links; each becomes the page it points to, and one that cannot be followed is kept.
+    const link = (id: string) => `https://vertexaisearch.cloud.google.com/grounding-api-redirect/${id}`;
+    const followed: string[] = [];
+    const swapped = await resolveSearchRedirects(
+      { sources: [{ url: link('a'), title: 'About' }, { url: link('b'), title: 'Gone' }, { url: 'https://example.com/direct', title: 'Direct' }], claims: [{ source_url: link('a'), statement: 'See ' + link('a') }] },
+      async url => { followed.push(url); return url.endsWith('/a') ? 'https://example.com/about' : null; },
+    );
+    expect(swapped).toEqual({ sources: [{ url: 'https://example.com/about', title: 'About' }, { url: link('b'), title: 'Gone' }, { url: 'https://example.com/direct', title: 'Direct' }], claims: [{ source_url: 'https://example.com/about', statement: 'See ' + link('a') }] });
+    expect(followed.sort()).toEqual([link('a'), link('b')]);
   });
 });
 

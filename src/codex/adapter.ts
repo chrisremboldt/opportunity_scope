@@ -140,7 +140,7 @@ async function probeAntigravityHealth(): Promise<ProviderHealth> {
     ]);
     let hasAuth = false;
     if (code === 0) {
-      const models = Bun.spawn([binary, 'models'], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', signal: AbortSignal.timeout(8_000), env: { ...process.env } });
+      const models = Bun.spawn([binary, 'models'], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', signal: AbortSignal.timeout(15_000), env: { ...process.env } });
       const [modelsOut, modelsErr, modelsCode] = await Promise.all([
         new Response(models.stdout).text(),
         new Response(models.stderr).text(),
@@ -469,14 +469,73 @@ async function executeCodexWithMeta(request: AgentRequest): Promise<AgentExecuti
 /** Antigravity takes the prompt as an argument, so a prompt near the OS argument limit is handed over as a workspace file instead. */
 const ANTIGRAVITY_INLINE_PROMPT_BYTES = process.platform === 'win32' ? 24_000 : 100_000;
 
-const ANTIGRAVITY_WEB_ACCESS_HINT =
-  'Antigravity did not approve web access for this headless run. Add "read_url(*)" to permissions.allow in ~/.gemini/antigravity-cli/settings.json, then run it again.';
+/**
+ * Applied to the one run through `--settings` and never saved. Left to itself a headless run
+ * approves shell commands on its own and reaches for `curl`, so research is held to web tools and
+ * workspace reads here instead of with `--dangerously-skip-permissions`.
+ */
+const ANTIGRAVITY_RUN_SETTINGS = JSON.stringify({
+  permissions: { allow: ['read_url(*)', 'read_file(*)'], deny: ['command(*)', 'write_file(*)'] },
+});
+
+const ANTIGRAVITY_PREAMBLE =
+  'Runner note: this is a headless run. Shell commands and file writes are disabled, so do not try curl, wget or scripts. ' +
+  'Do all live research with your web search tool (and a URL-reading tool if you have one), and cite the URLs it returns.\n\n';
+
+const isWebTool = (name: string) => /search|url|browser|web/i.test(name);
+
+const GROUNDING_REDIRECT = /^https:\/\/vertexaisearch\.cloud\.google\.com\/grounding-api-redirect\//;
+
+async function followRedirectOnce(url: string): Promise<string | null> {
+  try {
+    const response = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(10_000) });
+    const location = response.headers.get('location');
+    return location && /^https?:\/\//i.test(location) ? location : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Antigravity's search tool cites pages through temporary Google redirect links. Each is swapped
+ * for the page it points to, so saved sources stay readable; a link that cannot be followed is kept.
+ */
+export async function resolveSearchRedirects(output: unknown, follow: (url: string) => Promise<string | null> = followRedirectOnce): Promise<unknown> {
+  const links = new Set<string>();
+  const collect = (node: unknown): void => {
+    if (typeof node === 'string') {
+      if (GROUNDING_REDIRECT.test(node)) links.add(node);
+    } else if (Array.isArray(node)) node.forEach(collect);
+    else if (node && typeof node === 'object') Object.values(node).forEach(collect);
+  };
+  collect(output);
+  if (links.size === 0) return output;
+  const resolved = new Map<string, string>();
+  const queue = [...links];
+  await Promise.all(
+    Array.from({ length: Math.min(8, queue.length) }, async () => {
+      for (let link = queue.pop(); link; link = queue.pop()) {
+        const target = await follow(link);
+        if (target) resolved.set(link, target);
+      }
+    }),
+  );
+  const swap = (node: unknown): unknown =>
+    typeof node === 'string'
+      ? (resolved.get(node) ?? node)
+      : Array.isArray(node)
+        ? node.map(swap)
+        : node && typeof node === 'object'
+          ? Object.fromEntries(Object.entries(node).map(([key, value]) => [key, swap(value)]))
+          : node;
+  return swap(output);
+}
 
 /**
  * Headless Antigravity (`agy -p`): stream-json lines are keyed by `event` with the payload nested
  * under the same name, and the final `result` event carries `structured_output` for `--json-schema`.
- * A headless run cannot be asked for approval, so a tool it may not use is skipped while the run
- * carries on; research that lost every web request that way is rejected rather than saved.
+ * A tool the run may not use ends in state `ERROR` while the run carries on and still exits 0, so
+ * research that lost every web request that way is rejected rather than saved.
  */
 async function executeAntigravityWithMeta(request: AgentRequest): Promise<AgentExecutionResult> {
   const runs = join(request.workspaceDir, 'runs');
@@ -486,18 +545,20 @@ async function executeAntigravityWithMeta(request: AgentRequest): Promise<AgentE
   const logPath = join(runs, `${request.runId}.jsonl`);
   writeFileSync(schemaPath, JSON.stringify(toStrictJsonSchema(request.schema)));
 
-  let promptArg = request.prompt;
-  if (Buffer.byteLength(request.prompt, 'utf8') > ANTIGRAVITY_INLINE_PROMPT_BYTES) {
-    writeFileSync(join(runs, `${request.runId}.prompt.md`), request.prompt);
+  const prompt = ANTIGRAVITY_PREAMBLE + request.prompt;
+  let promptArg = prompt;
+  if (Buffer.byteLength(prompt, 'utf8') > ANTIGRAVITY_INLINE_PROMPT_BYTES) {
+    writeFileSync(join(runs, `${request.runId}.prompt.md`), prompt);
     promptArg = `Read the file runs/${request.runId}.prompt.md in the current directory in full and carry out its instructions exactly. Your final answer must satisfy the required JSON schema.`;
   }
 
   const baseArgs = [
     '--output-format', 'stream-json',
     '--json-schema', schemaPath,
-    // Sent as typed: no slash-command or skill expansion, and shell use stays inside the OS sandbox.
+    // Sent as typed (no slash-command or skill expansion), inside the OS sandbox, under run-only permissions.
     '--disable-slash-commands',
     '--sandbox',
+    '--settings', ANTIGRAVITY_RUN_SETTINGS,
     ...(process.env.AGY_MODEL ? ['--model', process.env.AGY_MODEL] : []),
   ];
   const normalArgs = [...baseArgs, '-p', promptArg];
@@ -523,9 +584,9 @@ async function executeAntigravityWithMeta(request: AgentRequest): Promise<AgentE
     let pending = '';
     let log = '';
     let result: Record<string, unknown> | null = null;
-    let toolsSucceeded = 0;
+    let webToolsSucceeded = 0;
     const seenToolSteps = new Set<string>();
-    const deniedTools: string[] = [];
+    const deniedWebTools: string[] = [];
 
     const receive = (line: string) => {
       if (!line.trim()) return;
@@ -548,13 +609,14 @@ async function executeAntigravityWithMeta(request: AgentRequest): Promise<AgentE
           const key = String(step.step_index ?? toolName);
           if (!seenToolSteps.has(key)) {
             seenToolSteps.add(key);
-            const name = /search/i.test(toolName) ? 'WebSearch' : /url|fetch|browser|web/i.test(toolName) ? 'WebFetch' : 'Read';
+            const name = /search/i.test(toolName) ? 'WebSearch' : isWebTool(toolName) ? 'WebFetch' : 'Read';
             request.onEvent?.({ type: 'assistant', message: { content: [{ type: 'tool_use', name, input: info.parameters ?? info }] } });
           }
-          if (step.state === 'DONE') {
+          // A finished tool step is DONE, or ERROR with `tool_info.error`; only web tools decide whether research was grounded.
+          if (isWebTool(toolName) && (step.state === 'DONE' || step.state === 'ERROR')) {
             const toolError = info.error && typeof info.error === 'object' ? (info.error as Record<string, unknown>) : null;
-            if (!toolError) toolsSucceeded++;
-            else if (/permission|denied|approval|not allowed|rejected/i.test(`${String(toolError.type ?? '')} ${String(toolError.message ?? '')}`)) deniedTools.push(toolName);
+            if (step.state === 'DONE' && !toolError) webToolsSucceeded++;
+            else if (/permission|denied|approval|not allowed/i.test(String(toolError?.message ?? ''))) deniedWebTools.push(toolName);
           }
         }
       } else if (parsed.event === 'result') {
@@ -578,7 +640,7 @@ async function executeAntigravityWithMeta(request: AgentRequest): Promise<AgentE
     writeFileSync(logPath, log);
     const [code, stderr] = await Promise.all([child.exited, stderrPromise]);
     // Assigned inside `receive`, which control-flow analysis cannot see.
-    return { code, stderr, final: result as Record<string, unknown> | null, toolsSucceeded, deniedTools };
+    return { code, stderr, final: result as Record<string, unknown> | null, webToolsSucceeded, deniedWebTools };
   };
 
   const succeeded = (attempt: { code: number; final: Record<string, unknown> | null }) =>
@@ -593,21 +655,24 @@ async function executeAntigravityWithMeta(request: AgentRequest): Promise<AgentE
     throw new Error(`Antigravity research run timed out after ${(request.timeoutMs ?? 480_000) / 1000} seconds`);
   }
   const { final } = attempt;
-  const detail = [typeof final?.error === 'string' ? final.error : final?.error ? JSON.stringify(final.error) : '', attempt.stderr.trim()]
-    .filter(Boolean)
-    .join(' — ');
-  if (/authentication required/i.test(detail)) {
+  // The result event states the failure; stderr repeats it as `error: ...` plus a machine-readable AGY_ERROR line.
+  const stderrError = attempt.stderr.split('\n').map(line => line.trim()).find(line => /^error:/i.test(line))?.replace(/^error:\s*/i, '');
+  const detail = (typeof final?.error === 'string' && final.error.trim()) || stderrError || attempt.stderr.trim();
+  if (/authentication required/i.test(`${detail} ${attempt.stderr}`)) {
     throw new Error('Antigravity is not signed in. Run `agy` once in a terminal to sign in, then run this again.');
+  }
+  if (/quota|RESOURCE_EXHAUSTED/i.test(`${detail} ${attempt.stderr}`)) {
+    throw new Error(`Antigravity usage limit reached: ${detail} Run \`agy usage\` to see each allowance; AGY_MODEL can select a model from \`agy models\` that still has some.`);
   }
   if (final && String(final.status ?? 'SUCCESS') !== 'SUCCESS') {
     throw new Error(`Antigravity run failed (${String(final.status)})${detail ? `: ${detail}` : ''}`);
   }
   if (attempt.code !== 0) throw new Error(`Antigravity exited with status ${attempt.code}${detail ? `: ${detail}` : ''}`);
-  // Unapproved tools are skipped while the run still exits 0, which would otherwise save research with no live sources behind it.
-  const deniedOnStderr = /soft-?denied|permission (was )?(denied|required)|requires approval/i.test(attempt.stderr);
-  if ((attempt.deniedTools.length > 0 || deniedOnStderr) && attempt.toolsSucceeded === 0) {
-    const skipped = [...new Set(attempt.deniedTools)].join(', ');
-    throw new Error(skipped ? `${ANTIGRAVITY_WEB_ACCESS_HINT} (Skipped: ${skipped}.)` : ANTIGRAVITY_WEB_ACCESS_HINT);
+  // A blocked tool does not stop the run, which would otherwise save research with no live sources behind it.
+  if (attempt.deniedWebTools.length > 0 && attempt.webToolsSucceeded === 0) {
+    throw new Error(
+      `Antigravity blocked web access for this run (${[...new Set(attempt.deniedWebTools)].join(', ')}), so nothing was saved. Check the permissions.deny and permissions.ask rules in ~/.gemini/antigravity-cli/settings.json.`,
+    );
   }
 
   let output: unknown = final?.structured_output;
@@ -615,6 +680,7 @@ async function executeAntigravityWithMeta(request: AgentRequest): Promise<AgentE
     output = parseStructuredJsonText(final.response, 'Antigravity');
   }
   if (output === undefined || output === null) throw new Error('Antigravity did not return structured output');
+  output = await resolveSearchRedirects(output);
 
   writeFileSync(outputPath, JSON.stringify(output, null, 2));
   const usage = (final?.usage ?? {}) as Record<string, unknown>;

@@ -46,11 +46,15 @@ Any of the agents above can do the setup. The research itself (scan, deep dive, 
 |---|---|---|---|
 | Claude Code | `claude` | `claude login` or `ANTHROPIC_API_KEY` | `SCOPE_AGENT_PROVIDER=claude` |
 | OpenAI Codex CLI | `codex` | `codex login` or `CODEX_API_KEY` | `SCOPE_AGENT_PROVIDER=codex` |
-| Google Antigravity CLI | `agy` | run `agy` once and sign in | `SCOPE_AGENT_PROVIDER=antigravity` |
+| Google Antigravity CLI | `agy` | run `agy` once and sign in (it picks up an existing Antigravity app sign-in) | `SCOPE_AGENT_PROVIDER=antigravity` |
 
 With `SCOPE_AGENT_PROVIDER=auto` (the default), Opportunity Scope uses whichever one is installed and signed in, checking in that order. The Antigravity desktop app does not include `agy`: install the CLI separately ([instructions](https://antigravity.google/docs/install?tab=cli)). Cursor and Windsurf users need one of the three CLIs installed alongside their editor.
 
-Antigravity asks before using web tools, and a background run cannot answer. If a run reports that web access was not approved, add `"read_url(*)"` to `permissions.allow` in `~/.gemini/antigravity-cli/settings.json` and run it again.
+Notes for Antigravity:
+
+- **Permissions:** each research run passes its own run-only settings that deny shell commands and file writes. Nothing is saved to your Antigravity settings.
+- **Sourcing:** in a background run, Antigravity gives the model web search but no page-reading tool, so research is built from search results and their citations. Expect thinner source excerpts than with Claude Code.
+- **Usage limits:** `agy usage` shows what is left of each allowance. If one model family is used up, set `AGY_MODEL` in `.env` to a model from `agy models` that still has allowance.
 
 ---
 
