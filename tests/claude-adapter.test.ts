@@ -15,14 +15,14 @@ import { registerOmnibarRoutes } from '../src/server/routes/omnibar';
 import { registerPursuitRoutes } from '../src/server/routes/pursuits';
 import { registerBriefingRoutes } from '../src/server/routes/briefing';
 
-const saved = Object.fromEntries(['CLAUDE_BIN','FAKE_CLAUDE_OUTPUT','FAKE_CLAUDE_ARGS','FAKE_CLAUDE_PROMPT','SCOPE_AGENT_PROVIDER','CODEX_BIN','CODEX_API_KEY','FAKE_CODEX_OUTPUT','FAKE_CODEX_ARGS','FAKE_CODEX_PROMPT','FAKE_CODEX_FAIL_ONCE_FILE'].map(key=>[key,process.env[key]]));
+const saved = Object.fromEntries(['CLAUDE_BIN','FAKE_CLAUDE_OUTPUT','FAKE_CLAUDE_ARGS','FAKE_CLAUDE_PROMPT','SCOPE_AGENT_PROVIDER','CODEX_BIN','CODEX_API_KEY','FAKE_CODEX_OUTPUT','FAKE_CODEX_ARGS','FAKE_CODEX_PROMPT','FAKE_CODEX_FAIL_ONCE_FILE','AGY_BIN','AGY_MODEL','FAKE_AGY_OUTPUT','FAKE_AGY_ARGS','FAKE_AGY_PROMPT','FAKE_AGY_SIGNED_OUT','FAKE_AGY_DENY_WEB','FAKE_AGY_FAIL_ONCE_FILE'].map(key=>[key,process.env[key]]));
 afterEach(()=>{ for (const [k,v] of Object.entries(saved)) if(v===undefined) delete process.env[k]; else process.env[k]=v; });
 const research = () => ({ summary:'Found a cited lead', sources:[{title:'Company site',url:'https://example.com/about',publisher:'Example',source_category:'company_site',excerpt:'Example Works operates locally from Metro, XY.'}], industries:[], value_chain_nodes:[], buyer_segments:[], companies:[{operator_assertion:null as string | null,name:'Example Works',website:'https://example.com',city:'Metro',state:'XY',industry_name:null,buyer_segment_name:null,geographic_tier:null,estimated_drive_minutes:null,ownership_type:'unknown',employee_band:null,growth_signals:[],systems_or_ops_notes:null,facility_role:'operating_site_unknown_authority',local_purchasing_authority:'unknown',revenue_band:null,financial_health_signal:'unknown',why_now_summary:'Possible demand',disconfirming_notes:'Budget unverified',source_url:'https://example.com/about'}], people:[], opportunities:[], networking_orgs:[], events:[], claims:[{statement:'The company operates locally',claim_type:'observed_fact',polarity:'supporting',source_url:'https://example.com/about',subject_type:'company',subject_name:'Example Works'}], assessments:[] });
 const onboarding = { summary:'Workspace ready', profile:{name:'Sample',headline:null,bio_summary:'Operations',sales_background:null,domain_and_delivery_background:null,home_city:'Metro',home_state:'XY',home_country:'US',origin_zip:'11111',home_region_label:'Metro Region',cbsa_code:null,tier1_cities:['Metro'],tier2_cities:[],tier3_cities:[],min_engagement_usd:1,target_engagement_usd:2,spendable_bd_budget_usd:3},capabilities:[{name:'Operations',category:'operations',kind:'delivery',proficiency:4,evidence_summary:null,transferable_to:null}],offerings:[],local_orgs:[],sources:[] };
 function setup() {
   const workspace=mkdtempSync(join(tmpdir(),'scope-claude-'));
   // An operator's own .env must not choose the provider under test.
-  process.env.SCOPE_AGENT_PROVIDER='auto'; delete process.env.CODEX_BIN;
+  process.env.SCOPE_AGENT_PROVIDER='auto'; delete process.env.CODEX_BIN; delete process.env.AGY_BIN;
   process.env.CLAUDE_BIN=resolve('tests/fixtures/fake-claude.sh');
   process.env.FAKE_CLAUDE_OUTPUT=join(workspace,'fixture.json');
   process.env.FAKE_CLAUDE_ARGS=join(workspace,'args.txt');
@@ -302,6 +302,7 @@ function setupCodex() {
   process.env.CODEX_BIN = resolve('tests/fixtures/fake-codex.sh');
   process.env.CLAUDE_BIN = resolve('tests/fixtures/fake-claude.sh');
   delete process.env.CODEX_API_KEY;
+  delete process.env.AGY_BIN;
   process.env.FAKE_CODEX_OUTPUT = join(workspace, 'fixture.json');
   process.env.FAKE_CODEX_ARGS = join(workspace, 'args.txt');
   process.env.FAKE_CODEX_PROMPT = join(workspace, 'prompt.txt');
@@ -389,6 +390,106 @@ describe('Codex CLI provider', () => {
     expect(recovered.output).toEqual({ summary: 'Answer ready', answer: 'Recovered.' });
     const freshArgs = readFileSync(process.env.FAKE_CODEX_ARGS!, 'utf8').split('\n');
     expect(freshArgs).not.toContain('resume'); expect(freshArgs).toContain('--output-schema');
+  });
+});
+
+function setupAntigravity() {
+  const workspace = mkdtempSync(join(tmpdir(), 'scope-agy-'));
+  process.env.SCOPE_AGENT_PROVIDER = 'antigravity';
+  process.env.AGY_BIN = resolve('tests/fixtures/fake-agy.sh');
+  process.env.CLAUDE_BIN = resolve('tests/fixtures/fake-claude.sh');
+  delete process.env.CODEX_BIN;
+  delete process.env.AGY_MODEL;
+  for (const key of ['FAKE_AGY_SIGNED_OUT', 'FAKE_AGY_DENY_WEB', 'FAKE_AGY_FAIL_ONCE_FILE']) delete process.env[key];
+  process.env.FAKE_AGY_OUTPUT = join(workspace, 'fixture.json');
+  process.env.FAKE_AGY_ARGS = join(workspace, 'args.txt');
+  process.env.FAKE_AGY_PROMPT = join(workspace, 'prompt.txt');
+  return workspace;
+}
+
+describe('Antigravity CLI provider', () => {
+  test('runs research headlessly with an enforced schema, sandboxed and without blanket approvals', async () => {
+    const workspace = setupAntigravity();
+    const { db } = bootstrapWorkspace(workspace);
+    try {
+      const runner = createRunner(db, workspace);
+      writeFileSync(process.env.FAKE_AGY_OUTPUT!, JSON.stringify(research()));
+      const events: unknown[] = [];
+      runner.subscribe(event => events.push(event.type));
+      const id = runner.trigger('customMission', { text: 'Research this market' });
+      await runner.wait(id);
+      expect(db.query('SELECT status, tokens_used, error_message FROM agent_runs WHERE id=?').get(id)).toEqual({ status: 'completed', tokens_used: 200, error_message: null });
+      expect(db.query("SELECT id FROM companies WHERE name='Example Works'").get()).toBeTruthy();
+      expect(events).toContain('progress');
+
+      const args = readFileSync(process.env.FAKE_AGY_ARGS!, 'utf8').split('\n');
+      expect(args.slice(0, 2)).toEqual(['--output-format', 'stream-json']);
+      for (const flag of ['--json-schema', '--disable-slash-commands', '--sandbox', '-p']) expect(args).toContain(flag);
+      for (const flag of ['--dangerously-skip-permissions', '--conversation', '--model', '--mode']) expect(args).not.toContain(flag);
+      const schemaPath = args[args.indexOf('--json-schema') + 1]!;
+      expect(schemaPath).toBe(join(workspace, 'runs', `${id}.schema.json`));
+      expect(JSON.stringify(JSON.parse(readFileSync(schemaPath, 'utf8')))).not.toContain('"default"');
+      const prompt = readFileSync(process.env.FAKE_AGY_PROMPT!, 'utf8');
+      for (const block of ['<operator_context>', '<geography_context>', '<adaptive_memory>', 'Research this market']) expect(prompt).toContain(block);
+      expect(JSON.parse(readFileSync(join(workspace, 'runs', `${id}.output.json`), 'utf8')).summary).toBe('Found a cited lead');
+    } finally { db.close(); }
+  });
+
+  test('health confirms sign-in by listing models, and auto mode finds Antigravity when it is the only runner', async () => {
+    setupAntigravity();
+    const health = await agentHealth();
+    expect(health).toMatchObject({ provider: 'antigravity', ok: true, hasAuth: true, binary: process.env.AGY_BIN });
+    expect(health.version).toContain('Antigravity CLI');
+    expect(health.providers.claude.version).toContain('Claude Code');
+    process.env.FAKE_AGY_SIGNED_OUT = '1';
+    expect(await agentHealth()).toMatchObject({ provider: 'antigravity', ok: true, hasAuth: false });
+    delete process.env.FAKE_AGY_SIGNED_OUT;
+    // With no explicit choice, a configured Claude binary still wins; without one, Antigravity is found.
+    process.env.SCOPE_AGENT_PROVIDER = 'auto';
+    expect((await agentHealth()).provider).toBe('claude');
+    delete process.env.CLAUDE_BIN;
+    expect((await agentHealth()).provider).toBe('antigravity');
+    process.env.SCOPE_AGENT_PROVIDER = 'agy';
+    expect((await agentHealth()).provider).toBe('antigravity');
+  });
+
+  test('resumes a conversation, starts fresh when it cannot, and refuses research that had no web access', async () => {
+    const workspace = setupAntigravity();
+    mkdirSync(join(workspace, 'runs'), { recursive: true });
+    const answer = { summary: 'Answer ready', answer: 'Recovered.' };
+    writeFileSync(process.env.FAKE_AGY_OUTPUT!, JSON.stringify(answer));
+    const request = { workspaceDir: workspace, runId: 'agy-run', prompt: 'Challenge that', schema: { type: 'object', properties: { summary: { type: 'string' }, answer: { type: 'string' } } } };
+    const sessions: unknown[] = [];
+    const tools: unknown[] = [];
+    const resumed = await executeClaudeWithMeta({ ...request, resumeSessionId: 'conversation-1', onEvent: event => {
+      const e = event as { type?: string; subtype?: string; session_id?: string; message?: { content?: { name?: string }[] } };
+      if (e.subtype === 'init') sessions.push(e.session_id);
+      if (e.type === 'assistant') tools.push(...(e.message?.content ?? []).map(block => block.name));
+    } });
+    expect(resumed).toEqual({ output: answer, tokensUsed: 200 });
+    expect(sessions).toEqual(['33333333-3333-4333-8333-333333333333']);
+    // One search step arrives as ACTIVE then DONE and is reported once, under the name the progress feed understands.
+    expect(tools).toEqual(['WebSearch']);
+    const resumeArgs = readFileSync(process.env.FAKE_AGY_ARGS!, 'utf8').split('\n');
+    expect(resumeArgs[resumeArgs.indexOf('--conversation') + 1]).toBe('conversation-1');
+
+    process.env.FAKE_AGY_FAIL_ONCE_FILE = join(workspace, 'fail-once');
+    writeFileSync(process.env.FAKE_AGY_FAIL_ONCE_FILE, '1');
+    const recovered = await executeClaudeWithMeta({ ...request, resumeSessionId: 'missing-conversation' });
+    expect(recovered.output).toEqual(answer);
+    expect(readFileSync(process.env.FAKE_AGY_ARGS!, 'utf8').split('\n')).not.toContain('--conversation');
+
+    // A prompt too long for an argument is handed over as a workspace file.
+    const longPrompt = `${'Background detail. '.repeat(8000)}Final instruction.`;
+    await executeClaudeWithMeta({ ...request, runId: 'agy-long', prompt: longPrompt });
+    expect(readFileSync(join(workspace, 'runs', 'agy-long.prompt.md'), 'utf8')).toBe(longPrompt);
+    expect(readFileSync(process.env.FAKE_AGY_PROMPT!, 'utf8')).toContain('runs/agy-long.prompt.md');
+
+    process.env.FAKE_AGY_DENY_WEB = '1';
+    await expect(executeClaudeWithMeta(request)).rejects.toThrow('read_url(*)');
+    delete process.env.FAKE_AGY_DENY_WEB;
+    process.env.FAKE_AGY_SIGNED_OUT = '1';
+    await expect(executeClaudeWithMeta(request)).rejects.toThrow('Antigravity is not signed in');
   });
 });
 

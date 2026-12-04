@@ -20,6 +20,7 @@ function formatAgentProvider(health: Record<string, unknown>): string {
   if (explicit) return explicit;
   const raw = str(health.provider ?? health.activeProvider ?? health.agent ?? health.binary).toLowerCase();
   if (raw.includes('codex')) return 'Codex CLI';
+  if (raw.includes('antigravity') || raw.includes('agy')) return 'Antigravity CLI';
   if (raw.includes('claude')) return 'Claude Code';
   return 'Claude Code';
 }
@@ -172,7 +173,7 @@ export default function OnboardingWizard({ onDone }: { onDone: () => void }) {
             style={{ marginTop: 22, padding: '12px 14px', borderLeft: '3px solid var(--plan)', background: 'var(--sheet)' }}
           >
             <p className="meta-label" style={{ color: 'var(--plan)', marginBottom: 4 }}>
-              SETTING UP WITH CLAUDE CODE, CODEX, OR CURSOR?
+              SETTING UP WITH CLAUDE CODE, CODEX, ANTIGRAVITY, OR CURSOR?
             </p>
             <p style={{ fontSize: 12.5, color: 'var(--ink-2)', lineHeight: 1.5 }}>
               Tell your coding agent: <code className="mono" style={{ color: 'var(--ink)' }}>&quot;Set up Opportunity Scope for my business&quot;</code> — it will interview you, tailor your industries and geography, wire up MCP/CLI tools, and launch your workspace.

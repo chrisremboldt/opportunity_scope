@@ -142,8 +142,10 @@ export async function getScopeStatus(workspaceDir: string, explicitWorkspaceOver
     } else if (!health.ok || !health.hasAuth) {
       recommendedNextStep =
         health.provider === 'codex'
-          ? 'Install and authenticate OpenAI Codex CLI (`codex login` or set `CODEX_API_KEY`) or switch `SCOPE_AGENT_PROVIDER=claude`.'
-          : 'Install and authenticate Claude Code (`claude auth login` or set `ANTHROPIC_API_KEY`) or switch `SCOPE_AGENT_PROVIDER=codex`.';
+          ? 'Install and authenticate OpenAI Codex CLI (`codex login` or set `CODEX_API_KEY`), or set `SCOPE_AGENT_PROVIDER` to `claude` or `antigravity`.'
+          : health.provider === 'antigravity'
+            ? 'Install the Antigravity CLI (`agy`) and run `agy` once in a terminal to sign in, or set `SCOPE_AGENT_PROVIDER` to `claude` or `codex`.'
+            : 'Install and authenticate Claude Code (`claude auth login` or set `ANTHROPIC_API_KEY`), or set `SCOPE_AGENT_PROVIDER` to `codex` or `antigravity`.';
     } else if (scannedIndustries === 0) {
       const censusHint =
         !censusConfigured && profile?.cbsa_code

@@ -1,6 +1,6 @@
 # Opportunity Scope
 
-Local-first market intelligence, ecosystem profit-pool mapping, and B2B lead discovery engine—powered on your own machine by **Claude Code (`claude`)** or **OpenAI Codex CLI (`codex`)**.
+Local-first market intelligence, ecosystem profit-pool mapping, and B2B lead discovery engine—powered on your own machine by **Claude Code (`claude`)**, **OpenAI Codex CLI (`codex`)**, or **Google Antigravity CLI (`agy`)**.
 
 Opportunity Scope separates realized customer cash flow from growth hype and guides startups, founders, and independent operators through a **3-step lead-generation workflow**—while keeping your strategy, target accounts, contacts, and notes 100% private on your local disk (or in your own private Git repo).
 
@@ -32,11 +32,25 @@ Set up Opportunity Scope for my business following docs/AGENT_SETUP.md.
 ```
 
 Your coding agent will automatically:
-1. Check **Bun (`>= 1.3`)**, install dependencies, detect your logged-in agent CLI (`claude` or `codex`), and configure `.env` (including optional free `CENSUS_API_KEY` signup at https://api.census.gov/data/key_signup.html).
+1. Check **Bun (`>= 1.3`)**, install dependencies, detect your logged-in agent CLI (`claude`, `codex`, or `agy`), and configure `.env` (including optional free `CENSUS_API_KEY` signup at https://api.census.gov/data/key_signup.html).
 2. Run a structured **2-part Operator Discovery Interview** (what you sell, contract sizes, ideal buyer headcount/titles, target industries & value-chain angle, geographic scope, and warm vs. outbound reachability).
 3. Write your tailored `workspace/pack/*`, verify the database, launch Opportunity Scope locally, wire up the **Opportunity Scope MCP server + CLI + skill**, and offer to kick off **Step 1 (Industry Scan)**.
 
 See **[`docs/AGENT_SETUP.md`](./docs/AGENT_SETUP.md)** for the complete setup & interview playbook.
+
+### Which agents can run the research
+
+Any of the agents above can do the setup. The research itself (scan, deep dive, hunt) is run by a command-line agent on your machine, and it must be one of these three, installed and signed in:
+
+| Runner | Command | Sign in | `.env` |
+|---|---|---|---|
+| Claude Code | `claude` | `claude login` or `ANTHROPIC_API_KEY` | `SCOPE_AGENT_PROVIDER=claude` |
+| OpenAI Codex CLI | `codex` | `codex login` or `CODEX_API_KEY` | `SCOPE_AGENT_PROVIDER=codex` |
+| Google Antigravity CLI | `agy` | run `agy` once and sign in | `SCOPE_AGENT_PROVIDER=antigravity` |
+
+With `SCOPE_AGENT_PROVIDER=auto` (the default), Opportunity Scope uses whichever one is installed and signed in, checking in that order. The Antigravity desktop app does not include `agy`: install the CLI separately ([instructions](https://antigravity.google/docs/install?tab=cli)). Cursor and Windsurf users need one of the three CLIs installed alongside their editor.
+
+Antigravity asks before using web tools, and a background run cannot answer. If a run reports that web access was not approved, add `"read_url(*)"` to `permissions.allow` in `~/.gemini/antigravity-cli/settings.json` and run it again.
 
 ---
 
@@ -57,7 +71,7 @@ Whether you set up through your coding agent, the browser **Onboarding Wizard**,
 
 ## Alternative: Manual Browser Setup
 
-1. Install [Bun](https://bun.sh) (`>= 1.3`) and authenticate either Claude Code (`claude login` / `ANTHROPIC_API_KEY`) or Codex CLI (`codex login` / `CODEX_API_KEY`).
+1. Install [Bun](https://bun.sh) (`>= 1.3`) and authenticate one research runner: Claude Code (`claude login` / `ANTHROPIC_API_KEY`), Codex CLI (`codex login` / `CODEX_API_KEY`), or Antigravity CLI (run `agy` once and sign in).
 2. Install dependencies and start the workspace:
    ```bash
    cp -n .env.example .env
@@ -106,7 +120,7 @@ All three interfaces share the exact same local SQLite database and workspace pa
   bun run scope briefing                # Print today's briefing
   ```
 - **MCP Server (`bun run mcp` / `.mcp.json`):**
-  Exposes `scope_status`, `scope_configure_pack`, `scope_list_industries`, `scope_add_industry`, `scope_trigger_run`, `scope_get_runs`, `scope_list_pursuits`, `scope_get_dossier`, and `scope_today_briefing` directly to Claude Code, Codex, Cursor, and any MCP client.
+  Exposes `scope_status`, `scope_configure_pack`, `scope_list_industries`, `scope_add_industry`, `scope_trigger_run`, `scope_get_runs`, `scope_list_pursuits`, `scope_get_dossier`, and `scope_today_briefing` directly to Claude Code, Codex, Antigravity, Cursor, and any MCP client.
 
 > **Privacy & Safety:** Research outputs write directly to your local workspace; operator edits and private notes (`operator_locked = 1`) are never overwritten by future AI runs. Opportunity Scope performs research only and **never** sends autonomous outreach.
 

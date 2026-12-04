@@ -325,9 +325,13 @@ export function reasoningEffortForPlaybook(name: PlaybookName): ReasoningEffort 
   return name === 'noteCaptureEnrich' || name === 'copilot' ? 'medium' : 'high';
 }
 
-/** A hunt screens size, authority and access for every candidate, and live runs have taken over eight minutes. */
+/**
+ * A hunt screens size, authority and access for every candidate, and a deep dive reads dozens of
+ * sources before composing its answer: a live deep dive finished researching and was still writing
+ * its result at ten minutes, so these limits leave room for the final structured answer.
+ */
 export function timeoutMsForPlaybook(name: PlaybookName): number {
-  if (name === 'localMarketHunt') return 900_000;
-  if (name === 'industryDeepDive' || name === 'customMission') return 600_000;
+  if (name === 'localMarketHunt') return 1_200_000;
+  if (name === 'industryDeepDive' || name === 'customMission') return 900_000;
   return 480_000;
 }

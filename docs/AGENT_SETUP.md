@@ -28,23 +28,29 @@ Run these checks automatically before interviewing the operator:
    *(If `bun` is not installed, install it with `curl -fsSL https://bun.sh/install | bash` or ask permission first.)*
 
 2. **Detect the active coding agent CLI & authentication:**
-   Opportunity Scope runs autonomous web-research playbooks through either **Claude Code (`claude`)** or **OpenAI Codex CLI (`codex`)**:
+   Opportunity Scope runs autonomous web-research playbooks through **Claude Code (`claude`)**, **OpenAI Codex CLI (`codex`)**, or **Google Antigravity CLI (`agy`)**. One of the three must be installed and signed in on this machine, whichever agent is doing this setup:
    ```bash
    which claude && claude --version
    which codex && codex --version
+   which agy && agy --version
    ```
    - For Claude Code: verify `claude auth status` shows logged in (or `ANTHROPIC_API_KEY` is set). If not logged in, ask the user to run `claude login`.
    - For Codex CLI: verify `codex login status` (or `CODEX_API_KEY` is set). If not logged in, ask the user to run `codex login`.
+   - For Antigravity CLI: verify `agy models` lists models (there is no login-status command). If it reports `authentication required`, ask the user to run `agy` once in a terminal and sign in. The Antigravity desktop app does not include `agy`; if it is missing, ask permission, then install it per https://antigravity.google/docs/install?tab=cli (`curl -fsSL https://antigravity.google/cli/install.sh | bash` on macOS/Linux).
+   - **Antigravity web access:** a headless `agy` run cannot be asked for approval, so web tools it has not been allowed are skipped and Opportunity Scope fails the run rather than save unsourced research. If that happens, ask the user before adding `"read_url(*)"` to `permissions.allow` in `~/.gemini/antigravity-cli/settings.json`. Never use `--dangerously-skip-permissions`.
+   - **If none of the three is installed, stop and tell the user.** Setup can finish without one, but every scan, deep dive, and hunt will fail until one is installed and signed in.
+   - `bun run scope status` reports the runner Opportunity Scope will use and whether it is signed in.
 
 3. **Initialize `.env`:**
    - If `.env` does not exist, copy `.env.example` to `.env`:
      ```bash
      cp -n .env.example .env
      ```
-   - Set `SCOPE_AGENT_PROVIDER` in `.env` based on what is installed and authenticated:
-     - `SCOPE_AGENT_PROVIDER=claude` (if Claude Code is primary)
-     - `SCOPE_AGENT_PROVIDER=codex` (if Codex CLI is primary)
-     - `SCOPE_AGENT_PROVIDER=auto` (auto-detects available CLI)
+   - Set `SCOPE_AGENT_PROVIDER` in `.env` to the runner that matches the agent the user is working in, when its CLI is installed and signed in:
+     - `SCOPE_AGENT_PROVIDER=claude` (the user works in Claude Code)
+     - `SCOPE_AGENT_PROVIDER=codex` (the user works in Codex)
+     - `SCOPE_AGENT_PROVIDER=antigravity` (the user works in Antigravity)
+     - `SCOPE_AGENT_PROVIDER=auto` (otherwise: uses the first of Claude Code, Codex, Antigravity that is installed and signed in)
 
 4. **Confirm Workspace Storage & Census API Key (briefly ask alongside Part 1 of the interview):**
    - **Workspace location (`SCOPE_WORKSPACE_DIR`):**
@@ -231,7 +237,10 @@ bun src/cli/scope.ts status
        ```bash
        codex mcp add opportunity-scope -- bun --cwd "$(pwd)" src/mcp/server.ts
        ```
-   - **Windsurf / Gemini CLI / Antigravity / Other MCP Clients:**
+   - **Antigravity:**
+     - `.agents/skills/opportunity-scope/SKILL.md` is automatically available inside this repo.
+     - Add an MCP stdio server named `opportunity-scope` with command `bun` and args `["--cwd", "<absolute_path_to_opportunity_scope>", "src/mcp/server.ts"]` to `.agents/mcp_config.json` in this repo (or `~/.gemini/config/mcp_config.json` to use it from any directory).
+   - **Windsurf / Other MCP Clients:**
      - Add an MCP stdio server with command `bun` and args `["--cwd", "<absolute_path_to_opportunity_scope>", "src/mcp/server.ts"]`.
    - **Direct CLI (`bun run scope`):**
      - Works in every terminal and coding agent immediately:

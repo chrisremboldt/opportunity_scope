@@ -13,7 +13,7 @@ If the human is asking to **install, set up, configure, onboard, or run Opportun
    - *Part 1:* Name & company, what they build/sell, concrete offerings & contract sizes (`min_engagement_usd`, `target_engagement_usd`), ideal buyer employee/revenue band, owner-led preference, and decision-maker titles.
    - *Part 2:* Target industries (and whether they sell *into* those industries, to companies *serving* those industries, or to companies *serving those vendors*), `geography_mode` (`states`, `cities`, `us_national`, or `local_tiers`), and `allow_cold_outreach` (`true` for outbound + warm, `false` for warm-only), plus warm contacts/associations/exclusions.
 3. **Configure, launch locally & wire into the coding agent:**
-   - Configure `.env` (`SCOPE_AGENT_PROVIDER` = `claude` | `codex` | `auto`, optional `SCOPE_WORKSPACE_DIR`, and free `CENSUS_API_KEY` from `https://api.census.gov/data/key_signup.html`).
+   - Configure `.env` (`SCOPE_AGENT_PROVIDER` = `claude` | `codex` | `antigravity` | `auto`, optional `SCOPE_WORKSPACE_DIR`, and free `CENSUS_API_KEY` from `https://api.census.gov/data/key_signup.html`).
    - Apply the pack with `bun run scope apply-pack` (or MCP tool `scope_configure_pack`) and verify with `bun run scope status`.
    - Start the app locally (`bun dev` or `bun run build && bun start`), confirm `http://127.0.0.1:4310/api/runs/health` returns HTTP 200, and wire MCP (`src/mcp/server.ts` / `.mcp.json`) + CLI (`bun run scope`).
 4. **Guide the 3-Step Lead-Generation Workflow:**
@@ -64,10 +64,11 @@ If the human is asking to **install, set up, configure, onboard, or run Opportun
 
 ### Local Environment & Multi-Agent CLI Mechanics
 
-- **Locked Stack:** Bun (`>= 1.3`) + TypeScript (`strict: true`) + Hono + `bun:sqlite` (`WAL` + `FTS5`) + Drizzle ORM + React 19 + Vite + Tailwind CSS v4 + locally installed **Claude Code (`claude`)** or **OpenAI Codex CLI (`codex`)** (`SCOPE_AGENT_PROVIDER=auto|claude|codex`).
+- **Locked Stack:** Bun (`>= 1.3`) + TypeScript (`strict: true`) + Hono + `bun:sqlite` (`WAL` + `FTS5`) + Drizzle ORM + React 19 + Vite + Tailwind CSS v4 + locally installed **Claude Code (`claude`)**, **OpenAI Codex CLI (`codex`)**, or **Google Antigravity CLI (`agy`)** (`SCOPE_AGENT_PROVIDER=auto|claude|codex|antigravity`).
 - **Headless Research Adapter (`src/codex/adapter.ts`):**
   - **Claude Code:** `claude -p --output-format stream-json --verbose --json-schema <schema> --effort <level> --tools WebSearch,WebFetch,Read,Glob,Grep --allowedTools WebSearch,WebFetch,Read,Glob,Grep --permission-mode dontAsk --strict-mcp-config --setting-sources '' --disable-slash-commands --no-session-persistence` (with `--resume <session_id>` and session persistence enabled for copilot threads).
   - **Codex CLI:** Headless structured schema execution (`codex exec` with `--output-schema <schemaPath>` and web search enabled).
+  - **Antigravity CLI:** `agy --output-format stream-json --json-schema <schemaPath> --disable-slash-commands --sandbox -p <prompt>` (with `--conversation <id>` for copilot threads). Never pass `--dangerously-skip-permissions`; a run whose web requests were all skipped for lack of approval is failed, not saved.
 
 ### Anti-Bloat Testing & Verification Rules
 

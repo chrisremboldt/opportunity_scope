@@ -23,7 +23,7 @@ export const MCP_TOOLS = [
   {
     name: 'scope_status',
     description:
-      'Inspect Opportunity Scope workspace status, operator profile & geography mode, CENSUS_API_KEY configuration, active research agent health (Claude Code or OpenAI Codex), local server reachability, 3-step funnel counts, and recommended next step.',
+      'Inspect Opportunity Scope workspace status, operator profile & geography mode, CENSUS_API_KEY configuration, active research agent health (Claude Code, OpenAI Codex, or Antigravity CLI), local server reachability, 3-step funnel counts, and recommended next step.',
     inputSchema: {
       type: 'object',
       properties: {},

@@ -2,7 +2,7 @@
 
 **Engine Repository:** `opportunity_scope`  
 **Execution Model:** Single end-to-end build ("goal march") by an autonomous coding agent  
-**Runtime Mode:** Local-only application (`localhost`), pluggable **Workspace Directory** (`SCOPE_WORKSPACE_DIR`), local SQLite runtime database + Git-syncable JSONL/Markdown state, AI workloads executed autonomously via a local Claude Code (`claude`) or OpenAI Codex (`codex`) CLI.
+**Runtime Mode:** Local-only application (`localhost`), pluggable **Workspace Directory** (`SCOPE_WORKSPACE_DIR`), local SQLite runtime database + Git-syncable JSONL/Markdown state, AI workloads executed autonomously via a local Claude Code (`claude`), OpenAI Codex (`codex`), or Google Antigravity (`agy`) CLI.
 
 ---
 
@@ -43,7 +43,7 @@ Do not substitute frameworks or introduce Docker, Postgres, Redis, ORMs with hea
 | **Runtime & Package Manager** | **Bun (`>= 1.3`) + TypeScript (`strict: true`)** | Single `package.json` at repo root. Automatically reads `.env`. |
 | **Database & Workspace Sync** | **`bun:sqlite` + Drizzle ORM + Deterministic JSONL/MD Sync** | Live SQLite at `<WORKSPACE_DIR>/db/opportunity_scope.sqlite` (`WAL` + `FTS5`) paired with git-diffable `<WORKSPACE_DIR>/state/*.jsonl` and readable `<WORKSPACE_DIR>/briefs/*.md`. |
 | **Backend API** | **Hono (`hono`) served via `Bun.serve`** | Port `4310` (configurable via `PORT`). REST JSON endpoints + Server-Sent Events (`/api/runs/stream`). |
-| **AI Execution Engine** | **Local Claude Code CLI (`claude`) or OpenAI Codex CLI (`codex`)** | `SCOPE_AGENT_PROVIDER=auto\|claude\|codex` picks the runner (`auto` prefers whichever is installed and signed in, Claude first). Binaries are overridable via `CLAUDE_BIN` / `CODEX_BIN`. Auth is `claude login` or `ANTHROPIC_API_KEY`, and `codex login` or `CODEX_API_KEY`. |
+| **AI Execution Engine** | **Local Claude Code CLI (`claude`), OpenAI Codex CLI (`codex`), or Google Antigravity CLI (`agy`)** | `SCOPE_AGENT_PROVIDER=auto\|claude\|codex\|antigravity` picks the runner (`auto` prefers whichever is installed and signed in: Claude, then Codex, then Antigravity). Binaries are overridable via `CLAUDE_BIN` / `CODEX_BIN` / `AGY_BIN`. Auth is `claude login` or `ANTHROPIC_API_KEY`, `codex login` or `CODEX_API_KEY`, and an interactive `agy` sign-in (probed with `agy models`). |
 | **Validation** | **Zod (`zod`) + JSON Schema generator** | Shared schemas validate API payloads, workspace pack JSON, and `--json-schema` structured output for `claude -p`. |
 | **Frontend** | **React 19 + Vite + Tailwind CSS v4 + TanStack Query + Lucide Icons** | Port `5173` in dev (proxying `/api` to `4310`); static bundle served by Hono in `bun start`. |
 | **Testing** | **`bun:test` + Playwright (1 smoke spec only)** | Strictly bounded 5-file test suite defined in Section 10. Do NOT build an evaluation gym. |
@@ -96,7 +96,7 @@ opportunity_scope/
 │   ├── mcp/
 │   │   └── server.ts                    # Dependency-free stdio MCP server over the same operations (`.mcp.json`)
 │   ├── codex/
-│   │   ├── adapter.ts                   # Claude/Codex CLI resolver, provider choice, auth probes, subprocess runner
+│   │   ├── adapter.ts                   # Claude/Codex/Antigravity CLI resolver, provider choice, auth probes, subprocess runner
 │   │   ├── runner.ts                    # Background job manager, concurrency=2, SSE emitter + post-run sync
 │   │   ├── promptContext.ts             # Builds dynamic <operator_context> & <geography_context> from DB/Pack
 │   │   ├── memory.ts                    # Builds positive/negative operator feedback prompt block
@@ -144,7 +144,8 @@ opportunity_scope/
 └── tests/
     ├── fixtures/
     │   ├── fake-claude.sh
-    │   └── fake-codex.sh
+    │   ├── fake-codex.sh
+    │   └── fake-agy.sh
     ├── scoring.test.ts
     ├── upsert-provenance.test.ts
     ├── claude-adapter.test.ts
@@ -336,7 +337,8 @@ For a dimension set $D$ where each dimension $i \in D$ has configured weight $w_
    ```
    *(Pipe prompt via `stdin`, close `stdin`. The final `result` event carries `structured_output`; it is also written to `<workspaceDir>/runs/<run_id>.output.json`.)*
 3. With `SCOPE_AGENT_PROVIDER=codex` (or `auto` resolving to Codex), the same request runs as `codex exec -c web_search="live" --json --output-schema <schemaPath> -o <outputPath> --sandbox read-only --skip-git-repo-check --ephemeral -` with the prompt on `stdin`. The schema is tightened for Codex (every object closes `additionalProperties` and requires all of its properties), `thread.started` supplies the session id, and copilot threads continue with `codex exec resume <thread_id>`, starting fresh if the thread cannot be resumed.
-4. Stream JSONL progress over SSE (`/api/runs/stream`), validate output with Zod, upsert directly into SQLite inside `db.transaction(...)`, recompute scores, and run `exportWorkspaceState(db, workspaceDir)`.
+4. With `SCOPE_AGENT_PROVIDER=antigravity` (or `auto` resolving to Antigravity), the same request runs as `agy --output-format stream-json --json-schema <schemaPath> --disable-slash-commands --sandbox [--model $AGY_MODEL] -p '<prompt>'`. The prompt is an argument (a prompt near the OS argument limit is written to `runs/<run_id>.prompt.md` and referenced instead). Stream lines are keyed by `event`: `init` supplies `conversation_id`, `step_update` tool steps become progress, and the final `result` carries `status`, `structured_output` and `usage`. Copilot threads continue with `--conversation <id>`, starting fresh if it cannot be resumed. `--dangerously-skip-permissions` is never passed: a headless run skips tools it is not allowed to use, so a run whose tool requests were all skipped is failed with a hint to allow `read_url(*)`, never saved.
+5. Stream JSONL progress over SSE (`/api/runs/stream`), validate output with Zod, upsert directly into SQLite inside `db.transaction(...)`, recompute scores, and run `exportWorkspaceState(db, workspaceDir)`.
 
 ### 6.4 Required Autonomous Playbooks (`src/codex/playbooks/`)
 
@@ -397,7 +399,7 @@ For a dimension set $D$ where each dimension $i \in D$ has configured weight $w_
    - **Test 2 (`tests/upsert-provenance.test.ts`):** Verifies company deduplication, `operator_locked = 1` protection, `buildAdaptiveMemoryPromptBlock(db)`, **parameterized pack loading (testing two completely different operator packs—e.g. a Reno engineer pack and an Austin healthcare/ops consultant pack—verifying `buildPromptContext` adapts with zero hardcoded strings)**, and `state/*.jsonl` export + fresh-SQLite hydration round-trip.
 2. **Milestone 2 — Claude Code CLI Adapter, Parameterized Playbooks & Census Ingest:**
    - Implement `src/codex/adapter.ts`, `src/codex/runner.ts`, all 8 playbooks in `src/codex/playbooks/`, and `src/ingest/censusCbp.ts` (using `profile.cbsa_code`).
-   - **Test 3 (`tests/claude-adapter.test.ts`):** Uses `tests/fixtures/fake-claude.sh` to verify `-p --output-format stream-json --json-schema ... --permission-mode dontAsk` flags, dynamic `<operator_context>` + `<geography_context>` + `<adaptive_memory>` injection, SSE streaming, direct SQLite writes + `state/*.jsonl` & `briefs/TODAY.md` export for `onboardingBootstrap`, `localMarketHunt`, `customMission`, and `noteCaptureEnrich`, plus non-destructive local `claude --version` check. The same file uses `tests/fixtures/fake-codex.sh` to verify the Codex flags, strict schema, provider selection and resume fallback; state, city and nationwide hunt scoping and Census scopes; and the `bun run scope` CLI and MCP server against temporary workspaces.
+   - **Test 3 (`tests/claude-adapter.test.ts`):** Uses `tests/fixtures/fake-claude.sh` to verify `-p --output-format stream-json --json-schema ... --permission-mode dontAsk` flags, dynamic `<operator_context>` + `<geography_context>` + `<adaptive_memory>` injection, SSE streaming, direct SQLite writes + `state/*.jsonl` & `briefs/TODAY.md` export for `onboardingBootstrap`, `localMarketHunt`, `customMission`, and `noteCaptureEnrich`, plus non-destructive local `claude --version` check. The same file uses `tests/fixtures/fake-codex.sh` to verify the Codex flags, strict schema, provider selection and resume fallback; `tests/fixtures/fake-agy.sh` to verify the Antigravity flags, sign-in probe, resume fallback, long-prompt handoff and the refusal of runs without web access; state, city and nationwide hunt scoping and Census scopes; and the `bun run scope` CLI and MCP server against temporary workspaces.
 3. **Milestone 3 — Hono REST + SSE Server & Workspace Git Sync:**
    - Implement `src/server/*`.
    - **Test 4 (`tests/api-workflow.test.ts`):** Verifies workspace pack boot, Omnibar note vs. mission routing, private warm contact `'possible'` status preservation, single-round-trip `GET /api/pursuits/:companyId/dossier`, upcoming vs. past event filtering, cash ledger math, and `POST /api/workspace/git-sync` committing `pack/state/briefs` cleanly inside a temporary git-initialized workspace directory.

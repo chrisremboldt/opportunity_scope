@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 export type ReasoningEffort = 'low' | 'medium' | 'high';
-export type AgentProvider = 'claude' | 'codex';
+export type AgentProvider = 'claude' | 'codex' | 'antigravity';
 
 export interface ProviderHealth {
   ok: boolean;
@@ -18,6 +18,7 @@ export interface AgentHealth extends ProviderHealth {
   providers: {
     claude: ProviderHealth;
     codex: ProviderHealth;
+    antigravity: ProviderHealth;
   };
 }
 
@@ -42,6 +43,20 @@ export function resolveCodexBinary(): string {
     if (existsSync(candidate)) return candidate;
   }
   return Bun.which('codex') ?? 'codex';
+}
+
+/** The Antigravity CLI installs as `agy`; the desktop app alone does not provide it. */
+export function resolveAntigravityBinary(): string {
+  if (process.env.AGY_BIN) return process.env.AGY_BIN;
+  for (const candidate of [
+    join(homedir(), '.local/bin/agy'),
+    '/opt/homebrew/bin/agy',
+    '/usr/local/bin/agy',
+    join(homedir(), 'AppData/Local/agy/bin/agy.exe'),
+  ]) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return Bun.which('agy') ?? 'agy';
 }
 
 async function probeClaudeHealth(): Promise<ProviderHealth> {
@@ -110,42 +125,83 @@ async function probeCodexHealth(): Promise<ProviderHealth> {
   }
 }
 
+/**
+ * The Antigravity CLI has no login-status command and keeps its sign-in in the OS keyring, so
+ * credentials are confirmed by a call that needs them: listing the account's models.
+ */
+async function probeAntigravityHealth(): Promise<ProviderHealth> {
+  const binary = resolveAntigravityBinary();
+  try {
+    const version = Bun.spawn([binary, '--version'], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(version.stdout).text(),
+      new Response(version.stderr).text(),
+      version.exited,
+    ]);
+    let hasAuth = false;
+    if (code === 0) {
+      const models = Bun.spawn([binary, 'models'], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', signal: AbortSignal.timeout(8_000), env: { ...process.env } });
+      const [modelsOut, modelsErr, modelsCode] = await Promise.all([
+        new Response(models.stdout).text(),
+        new Response(models.stderr).text(),
+        models.exited,
+      ]);
+      const combined = `${modelsOut}\n${modelsErr}`.toLowerCase();
+      hasAuth = modelsCode === 0 && modelsOut.trim().length > 0 && !/authentication required|not (logged|signed) in|please (log|sign) in/.test(combined);
+    }
+    return { ok: code === 0, hasAuth, binary, version: stdout.trim(), error: code === 0 ? null : stderr.trim() };
+  } catch (error) {
+    return { ok: false, hasAuth: false, binary, version: '', error: String(error) };
+  }
+}
+
+const PROVIDER_ORDER: AgentProvider[] = ['claude', 'codex', 'antigravity'];
+
 function configuredProviderMode(): 'auto' | AgentProvider {
   const raw = (process.env.SCOPE_AGENT_PROVIDER ?? 'auto').trim().toLowerCase();
   if (!raw || raw === 'auto') return 'auto';
-  if (raw === 'claude' || raw === 'codex') return raw;
-  throw new Error(`Unsupported SCOPE_AGENT_PROVIDER "${process.env.SCOPE_AGENT_PROVIDER}". Expected "auto", "claude", or "codex".`);
+  if (raw === 'claude' || raw === 'codex' || raw === 'antigravity') return raw;
+  if (raw === 'agy') return 'antigravity';
+  throw new Error(`Unsupported SCOPE_AGENT_PROVIDER "${process.env.SCOPE_AGENT_PROVIDER}". Expected "auto", "claude", "codex", or "antigravity".`);
 }
 
-function selectProviderFromProbes(mode: 'auto' | AgentProvider, claude: ProviderHealth, codex: ProviderHealth): AgentProvider {
-  if (mode === 'claude' || mode === 'codex') return mode;
+/** An explicit binary override names the runner outright, without probing the others. */
+function providerFromBinaryOverride(): AgentProvider | null {
   if (process.env.CLAUDE_BIN) return 'claude';
   if (process.env.CODEX_BIN) return 'codex';
-  if (claude.ok && claude.hasAuth) return 'claude';
-  if (codex.ok && codex.hasAuth) return 'codex';
-  if (claude.ok) return 'claude';
-  if (codex.ok) return 'codex';
-  return 'claude';
+  if (process.env.AGY_BIN) return 'antigravity';
+  return null;
+}
+
+function selectProviderFromProbes(mode: 'auto' | AgentProvider, probes: Record<AgentProvider, ProviderHealth>): AgentProvider {
+  if (mode !== 'auto') return mode;
+  return (
+    providerFromBinaryOverride() ??
+    PROVIDER_ORDER.find(name => probes[name].ok && probes[name].hasAuth) ??
+    PROVIDER_ORDER.find(name => probes[name].ok) ??
+    'claude'
+  );
+}
+
+async function probeAllProviders(): Promise<Record<AgentProvider, ProviderHealth>> {
+  const [claude, codex, antigravity] = await Promise.all([probeClaudeHealth(), probeCodexHealth(), probeAntigravityHealth()]);
+  return { claude, codex, antigravity };
 }
 
 export async function resolveAgentProvider(): Promise<AgentProvider> {
   const mode = configuredProviderMode();
-  if (mode === 'claude' || mode === 'codex') return mode;
-  if (process.env.CLAUDE_BIN) return 'claude';
-  if (process.env.CODEX_BIN) return 'codex';
-  const [claude, codex] = await Promise.all([probeClaudeHealth(), probeCodexHealth()]);
-  return selectProviderFromProbes(mode, claude, codex);
+  if (mode !== 'auto') return mode;
+  return providerFromBinaryOverride() ?? selectProviderFromProbes(mode, await probeAllProviders());
 }
 
 export async function agentHealth(): Promise<AgentHealth> {
   const mode = configuredProviderMode();
-  const [claude, codex] = await Promise.all([probeClaudeHealth(), probeCodexHealth()]);
-  const provider = selectProviderFromProbes(mode, claude, codex);
-  const active = provider === 'codex' ? codex : claude;
+  const providers = await probeAllProviders();
+  const provider = selectProviderFromProbes(mode, providers);
   return {
-    ...active,
+    ...providers[provider],
     provider,
-    providers: { claude, codex },
+    providers,
   };
 }
 
@@ -226,7 +282,7 @@ export interface AgentExecutionResult {
 
 const num = (value: unknown) => (typeof value === 'number' ? value : 0);
 
-function parseStructuredJsonText(raw: string): unknown {
+function parseStructuredJsonText(raw: string, label = 'Codex'): unknown {
   const trimmed = raw.trim();
   if (!trimmed) return undefined;
   try {
@@ -234,7 +290,7 @@ function parseStructuredJsonText(raw: string): unknown {
   } catch {
     const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
     if (fenced?.[1]) return JSON.parse(fenced[1].trim());
-    throw new Error(`Codex output was not valid JSON: ${trimmed.slice(0, 200)}`);
+    throw new Error(`${label} output was not valid JSON: ${trimmed.slice(0, 200)}`);
   }
 }
 
@@ -410,10 +466,167 @@ async function executeCodexWithMeta(request: AgentRequest): Promise<AgentExecuti
   return { output, tokensUsed: tokens > 0 ? tokens : null };
 }
 
+/** Antigravity takes the prompt as an argument, so a prompt near the OS argument limit is handed over as a workspace file instead. */
+const ANTIGRAVITY_INLINE_PROMPT_BYTES = process.platform === 'win32' ? 24_000 : 100_000;
+
+const ANTIGRAVITY_WEB_ACCESS_HINT =
+  'Antigravity did not approve web access for this headless run. Add "read_url(*)" to permissions.allow in ~/.gemini/antigravity-cli/settings.json, then run it again.';
+
+/**
+ * Headless Antigravity (`agy -p`): stream-json lines are keyed by `event` with the payload nested
+ * under the same name, and the final `result` event carries `structured_output` for `--json-schema`.
+ * A headless run cannot be asked for approval, so a tool it may not use is skipped while the run
+ * carries on; research that lost every web request that way is rejected rather than saved.
+ */
+async function executeAntigravityWithMeta(request: AgentRequest): Promise<AgentExecutionResult> {
+  const runs = join(request.workspaceDir, 'runs');
+  mkdirSync(runs, { recursive: true });
+  const schemaPath = join(runs, `${request.runId}.schema.json`);
+  const outputPath = join(runs, `${request.runId}.output.json`);
+  const logPath = join(runs, `${request.runId}.jsonl`);
+  writeFileSync(schemaPath, JSON.stringify(toStrictJsonSchema(request.schema)));
+
+  let promptArg = request.prompt;
+  if (Buffer.byteLength(request.prompt, 'utf8') > ANTIGRAVITY_INLINE_PROMPT_BYTES) {
+    writeFileSync(join(runs, `${request.runId}.prompt.md`), request.prompt);
+    promptArg = `Read the file runs/${request.runId}.prompt.md in the current directory in full and carry out its instructions exactly. Your final answer must satisfy the required JSON schema.`;
+  }
+
+  const baseArgs = [
+    '--output-format', 'stream-json',
+    '--json-schema', schemaPath,
+    // Sent as typed: no slash-command or skill expansion, and shell use stays inside the OS sandbox.
+    '--disable-slash-commands',
+    '--sandbox',
+    ...(process.env.AGY_MODEL ? ['--model', process.env.AGY_MODEL] : []),
+  ];
+  const normalArgs = [...baseArgs, '-p', promptArg];
+  const resumeArgs = request.resumeSessionId ? [...baseArgs, '--conversation', request.resumeSessionId, '-p', promptArg] : null;
+
+  const timeoutSignal = AbortSignal.timeout(request.timeoutMs ?? 480_000);
+  const combinedSignal = request.signal ? AbortSignal.any([request.signal, timeoutSignal]) : timeoutSignal;
+
+  const spawnOnce = async (args: string[]) => {
+    rmSync(outputPath, { force: true });
+    // Conversations are scoped to the directory they started in, so a fixed cwd keeps copilot resumes working.
+    const child = Bun.spawn([resolveAntigravityBinary(), ...args], {
+      cwd: resolve(request.workspaceDir),
+      stdin: 'ignore',
+      stdout: 'pipe',
+      stderr: 'pipe',
+      signal: combinedSignal,
+      env: { ...process.env },
+    });
+    const stderrPromise = new Response(child.stderr).text();
+    const reader = child.stdout.getReader();
+    const decoder = new TextDecoder();
+    let pending = '';
+    let log = '';
+    let result: Record<string, unknown> | null = null;
+    let toolsSucceeded = 0;
+    const seenToolSteps = new Set<string>();
+    const deniedTools: string[] = [];
+
+    const receive = (line: string) => {
+      if (!line.trim()) return;
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(line) as Record<string, unknown>;
+      } catch {
+        request.onEvent?.({ type: 'output', text: line });
+        return;
+      }
+      const payload = (key: string) => (parsed[key] && typeof parsed[key] === 'object' ? (parsed[key] as Record<string, unknown>) : {});
+      if (parsed.event === 'init') {
+        const id = parsed.conversation_id ?? payload('init').conversation_id;
+        if (typeof id === 'string') request.onEvent?.({ type: 'system', subtype: 'init', session_id: id });
+      } else if (parsed.event === 'step_update') {
+        const step = payload('step_update');
+        if (step.step_type === 'tool') {
+          const info = step.tool_info && typeof step.tool_info === 'object' ? (step.tool_info as Record<string, unknown>) : {};
+          const toolName = String(step.tool_name ?? info.name ?? 'tool');
+          const key = String(step.step_index ?? toolName);
+          if (!seenToolSteps.has(key)) {
+            seenToolSteps.add(key);
+            const name = /search/i.test(toolName) ? 'WebSearch' : /url|fetch|browser|web/i.test(toolName) ? 'WebFetch' : 'Read';
+            request.onEvent?.({ type: 'assistant', message: { content: [{ type: 'tool_use', name, input: info.parameters ?? info }] } });
+          }
+          if (step.state === 'DONE') {
+            const toolError = info.error && typeof info.error === 'object' ? (info.error as Record<string, unknown>) : null;
+            if (!toolError) toolsSucceeded++;
+            else if (/permission|denied|approval|not allowed|rejected/i.test(`${String(toolError.type ?? '')} ${String(toolError.message ?? '')}`)) deniedTools.push(toolName);
+          }
+        }
+      } else if (parsed.event === 'result') {
+        result = payload('result');
+      }
+      request.onEvent?.(parsed);
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const chunk = decoder.decode(value, { stream: true });
+      log += chunk;
+      pending += chunk;
+      const lines = pending.split('\n');
+      pending = lines.pop() ?? '';
+      for (const line of lines) receive(line);
+    }
+    pending += decoder.decode();
+    receive(pending);
+    writeFileSync(logPath, log);
+    const [code, stderr] = await Promise.all([child.exited, stderrPromise]);
+    // Assigned inside `receive`, which control-flow analysis cannot see.
+    return { code, stderr, final: result as Record<string, unknown> | null, toolsSucceeded, deniedTools };
+  };
+
+  const succeeded = (attempt: { code: number; final: Record<string, unknown> | null }) =>
+    attempt.code === 0 && attempt.final !== null && String(attempt.final.status ?? 'SUCCESS') === 'SUCCESS';
+
+  let attempt = await spawnOnce(resumeArgs ?? normalArgs);
+  // A conversation that cannot be resumed (removed, or recorded by another provider) starts fresh
+  // rather than failing the copilot turn.
+  if (resumeArgs && !succeeded(attempt) && !combinedSignal.aborted) attempt = await spawnOnce(normalArgs);
+
+  if (timeoutSignal.aborted && !request.signal?.aborted) {
+    throw new Error(`Antigravity research run timed out after ${(request.timeoutMs ?? 480_000) / 1000} seconds`);
+  }
+  const { final } = attempt;
+  const detail = [typeof final?.error === 'string' ? final.error : final?.error ? JSON.stringify(final.error) : '', attempt.stderr.trim()]
+    .filter(Boolean)
+    .join(' — ');
+  if (/authentication required/i.test(detail)) {
+    throw new Error('Antigravity is not signed in. Run `agy` once in a terminal to sign in, then run this again.');
+  }
+  if (final && String(final.status ?? 'SUCCESS') !== 'SUCCESS') {
+    throw new Error(`Antigravity run failed (${String(final.status)})${detail ? `: ${detail}` : ''}`);
+  }
+  if (attempt.code !== 0) throw new Error(`Antigravity exited with status ${attempt.code}${detail ? `: ${detail}` : ''}`);
+  // Unapproved tools are skipped while the run still exits 0, which would otherwise save research with no live sources behind it.
+  const deniedOnStderr = /soft-?denied|permission (was )?(denied|required)|requires approval/i.test(attempt.stderr);
+  if ((attempt.deniedTools.length > 0 || deniedOnStderr) && attempt.toolsSucceeded === 0) {
+    const skipped = [...new Set(attempt.deniedTools)].join(', ');
+    throw new Error(skipped ? `${ANTIGRAVITY_WEB_ACCESS_HINT} (Skipped: ${skipped}.)` : ANTIGRAVITY_WEB_ACCESS_HINT);
+  }
+
+  let output: unknown = final?.structured_output;
+  if ((output === undefined || output === null) && typeof final?.response === 'string') {
+    output = parseStructuredJsonText(final.response, 'Antigravity');
+  }
+  if (output === undefined || output === null) throw new Error('Antigravity did not return structured output');
+
+  writeFileSync(outputPath, JSON.stringify(output, null, 2));
+  const usage = (final?.usage ?? {}) as Record<string, unknown>;
+  const tokens = num(usage.total_tokens) || num(usage.input_tokens) + num(usage.output_tokens) + num(usage.thinking_tokens) + num(usage.cache_read_tokens);
+  return { output, tokensUsed: tokens > 0 ? tokens : null };
+}
+
 /** Stream-JSON progress is relayed line by line; the final `result` event carries the schema-validated output. */
 export async function executeClaudeWithMeta(request: AgentRequest): Promise<AgentExecutionResult> {
   const provider = await resolveAgentProvider();
   if (provider === 'codex') return executeCodexWithMeta(request);
+  if (provider === 'antigravity') return executeAntigravityWithMeta(request);
 
   const runs = join(request.workspaceDir, 'runs');
   mkdirSync(runs, { recursive: true });

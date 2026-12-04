@@ -56,6 +56,7 @@ function formatAgentProvider(health: Record<string, unknown>): string {
   if (explicit) return explicit;
   const raw = str(health.provider ?? health.activeProvider ?? health.agent ?? health.binary).toLowerCase();
   if (raw.includes('codex')) return 'Codex CLI';
+  if (raw.includes('antigravity') || raw.includes('agy')) return 'Antigravity CLI';
   if (raw.includes('claude')) return 'Claude Code';
   return 'Claude Code';
 }
