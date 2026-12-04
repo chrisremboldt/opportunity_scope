@@ -161,7 +161,18 @@ export function registerWorkspaceRoutes(app: Hono, ctx: RouteContext) {
     if (foreignErrors.length) throw new Error('Backup contains invalid foreign-key references');
     const migrations = new Set(['created_by', 'run_id', 'created_at', 'operator_locked', 'operator_locked_fields_json']);
     const addedColumns: Record<string, string[]> = {
-      operator_profile: ['home_time_zone', 'target_buyer_revenue_min_usd', 'target_buyer_revenue_max_usd', 'target_buyer_employee_max', 'prefer_owner_led_buyers'],
+      operator_profile: [
+        'home_time_zone',
+        'geography_mode',
+        'target_states_json',
+        'target_cities_json',
+        'target_buyer_revenue_min_usd',
+        'target_buyer_revenue_max_usd',
+        'target_buyer_employee_min',
+        'target_buyer_employee_max',
+        'prefer_owner_led_buyers',
+        'allow_cold_outreach',
+      ],
       meetings: ['approved_budget_usd'],
       assessments: ['effective_dimensions_json'],
       evidence_links: ['assessment_dimensions_json'],

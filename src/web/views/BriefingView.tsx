@@ -1,22 +1,26 @@
-import { Row, rows, str } from '../client';
+import { obj, Row, rows, str } from '../client';
 import ScoreBadge from '../components/ScoreBadge';
 
 export default function BriefingView({
   data,
+  industries,
   region,
   lowCoverage,
   setLowCoverage,
   onPursuit,
   onNavigate,
+  onScan,
   onHunt,
   onScout,
 }: {
   lowCoverage: boolean;
   setLowCoverage: (value: boolean) => void;
   data: Row;
+  industries: Row[];
   region: string;
   onPursuit: (id: string) => void;
   onNavigate: (view: string) => void;
+  onScan: () => void;
   onHunt: () => void;
   onScout: () => void;
 }) {
@@ -24,6 +28,21 @@ export default function BriefingView({
   const events = rows(data.events);
   const followups = rows(data.followups);
   const signals = rows(data.signals);
+
+  const totalIndustries = industries.length;
+  const scannedCount = industries.filter(ind => {
+    const r = obj(ind.research);
+    return Boolean(r.scanned) || ind.research_depth === 'scanned' || ind.research_depth === 'deep_dived';
+  }).length;
+  const mappedCount = industries.filter(ind => {
+    const r = obj(ind.research);
+    return Number(r.valueChainNodes ?? 0) > 0 || Boolean(r.deepDive) || ind.research_depth === 'deep_dived';
+  }).length;
+  const scanActive = industries.some(ind => {
+    const active = obj(obj(ind.research).active);
+    return active.macroScan === 'running' || active.macroScan === 'queued';
+  });
+  const needsInitialScan = scannedCount === 0 && pursuits.length === 0;
 
   return (
     <>
@@ -36,14 +55,89 @@ export default function BriefingView({
           <p>Reachable buyers, rooms with decision-makers, due follow-ups, and newly observed market claims.</p>
         </div>
         <div className="heading-actions">
-          <button className="primary" onClick={onHunt}>
-            Hunt {region} buyers ↗
-          </button>
+          {needsInitialScan ? (
+            <>
+              <button className="primary" disabled={scanActive} onClick={onScan}>
+                {scanActive ? 'Scanning industries…' : '1. Scan industries (Census + Macro) ↗'}
+              </button>
+              <button className="outline" onClick={onHunt}>
+                Hunt {region} buyers ↗
+              </button>
+            </>
+          ) : (
+            <button className="primary" onClick={onHunt}>
+              Hunt {region} buyers ↗
+            </button>
+          )}
           <button className="outline" onClick={() => onNavigate('Pursuits')}>
             Explore pursuits ↗
           </button>
         </div>
       </div>
+
+      <section className="panel" style={{ marginBottom: 16 }} aria-labelledby="lead-funnel-heading">
+        <div className="section-heading">
+          <div>
+            <p className="eyebrow">HOW TO GENERATE LEADS · 3-STEP FUNNEL</p>
+            <h2 id="lead-funnel-heading">How to generate leads</h2>
+          </div>
+          <span className="mono muted" style={{ fontSize: 11.5 }}>
+            {scannedCount}/{totalIndustries} scanned · {mappedCount} mapped · {pursuits.length} {pursuits.length === 1 ? 'pursuit' : 'pursuits'}
+          </span>
+        </div>
+        <ol className="industry-research-steps" aria-label="How to generate leads">
+          <li className="industry-research-step">
+            <h3>
+              <span aria-hidden="true">1</span>
+              Discover thriving industries
+            </h3>
+            <p>
+              <strong>{scannedCount} / {totalIndustries} scanned</strong> — Pull Census County Business Patterns establishment &amp; payroll density plus realized industry growth, operating margins, and funded customer backlogs.
+            </p>
+            {scannedCount === 0 ? (
+              <button type="button" className="primary" disabled={scanActive} onClick={onScan}>
+                {scanActive ? 'Scanning industries…' : '1. Scan industries (Census + Macro) ↗'}
+              </button>
+            ) : (
+              <button type="button" className="outline" onClick={() => onNavigate('Macro & Profit Pools')}>
+                View Macro Radar ↗
+              </button>
+            )}
+          </li>
+          <li className="industry-research-step">
+            <h3>
+              <span aria-hidden="true">2</span>
+              Map ecosystem (“who serves whom”)
+            </h3>
+            <p>
+              <strong>{mappedCount} value {mappedCount === 1 ? 'chain' : 'chains'} mapped</strong> — Map companies serving thriving industries—and companies serving <em>those</em> companies—to isolate urgent, funded profit pools.
+            </p>
+            <button
+              type="button"
+              className={scannedCount > 0 && mappedCount === 0 ? 'primary' : 'outline'}
+              onClick={() => onNavigate('Macro & Profit Pools')}
+            >
+              2. Map value chains &amp; profit pools →
+            </button>
+          </li>
+          <li className="industry-research-step">
+            <h3>
+              <span aria-hidden="true">3</span>
+              Find reachable companies
+            </h3>
+            <p>
+              <strong>{pursuits.length} {pursuits.length === 1 ? 'pursuit' : 'pursuits'}</strong> — Identify reachable accounts and decision-makers with buying authority across {region}.
+            </p>
+            <button
+              type="button"
+              className={!needsInitialScan && mappedCount > 0 && pursuits.length === 0 ? 'primary' : 'outline'}
+              onClick={onHunt}
+            >
+              Hunt {region} buyers ↗
+            </button>
+          </li>
+        </ol>
+      </section>
 
       <div className="briefing-grid">
         <section className="panel featured">
@@ -87,11 +181,26 @@ export default function BriefingView({
           ) : (
             <div className="empty-state">
               <span className="empty-symbol">◎</span>
-              <h3>Your next handshake starts here.</h3>
-              <p>Drop a firsthand lead into the command bar above or run an autonomous {region} buyer hunt.</p>
-              <button className="primary" onClick={onHunt}>
-                Hunt {region} buyers ↗
-              </button>
+              <h3>{needsInitialScan ? 'Start with Step 1: scan thriving industries.' : 'Your next handshake starts here.'}</h3>
+              <p>
+                {needsInitialScan
+                  ? `Scan Census + macro actuals first so your ${region} buyer hunt targets thriving profit pools, or drop a firsthand lead in the command bar above.`
+                  : `Drop a firsthand lead into the command bar above or run an autonomous ${region} buyer hunt.`}
+              </p>
+              {needsInitialScan ? (
+                <div className="inline-actions" style={{ justifyContent: 'center' }}>
+                  <button className="primary" disabled={scanActive} onClick={onScan}>
+                    {scanActive ? 'Scanning industries…' : '1. Scan industries (Census + Macro) ↗'}
+                  </button>
+                  <button className="outline" onClick={onHunt}>
+                    Hunt {region} buyers anyway ↗
+                  </button>
+                </div>
+              ) : (
+                <button className="primary" onClick={onHunt}>
+                  Hunt {region} buyers ↗
+                </button>
+              )}
             </div>
           )}
         </section>

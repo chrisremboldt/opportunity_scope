@@ -78,7 +78,7 @@ export default function PursuitsView({
               ['1', 'Tier 1'],
               ['2', 'Tier 2'],
               ['3', 'Tier 3'],
-              ['4', 'Tier 4'],
+              ['4', 'Tier 4 / National'],
             ].map(([val, label]) => (
               <button key={val} type="button" aria-pressed={tierFilter === val} onClick={() => setTierFilter(val!)}>
                 {label}

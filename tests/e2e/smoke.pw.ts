@@ -22,6 +22,10 @@ test('onboarding and the initialized workbench', async ({ page, request }) => {
  await page.getByRole('button', { name: 'Load example template' }).click();
  await expect(page.getByRole('heading', { name: 'Today’s briefing.' })).toBeVisible();
  await expect(page.getByText('Central Texas', { exact: true })).toBeVisible();
+ const funnel = page.getByRole('list', { name: 'How to generate leads' });
+ await expect(funnel).toContainText('Discover thriving industries');
+ await expect(funnel).toContainText('Map ecosystem');
+ await expect(funnel).toContainText('Find reachable companies');
  const created = await request.post('/api/pursuits', { data: { name: 'Example Company', city: 'Example City', facility_role: 'hq', operator_status: 'pinned' } });
  expect(created.ok()).toBeTruthy();
  await page.reload();
@@ -139,6 +143,12 @@ test('onboarding and the initialized workbench', async ({ page, request }) => {
  await page.getByRole('button', { name: 'Profile and weights' }).click();
  const profileDialog = page.getByRole('dialog', { name: 'Profile & weights' });
  await expect(profileDialog).toContainText('Alex Example');
+ await expect(profileDialog.getByLabel('Geographic scope')).toHaveValue('local_tiers');
+ await profileDialog.getByLabel('Geographic scope').selectOption('states');
+ await profileDialog.getByLabel('Target states').fill('NC, SC');
+ await profileDialog.getByRole('button', { name: 'Save changes' }).click();
+ await expect(profileDialog.getByRole('status')).toContainText('Profile saved');
+ await expect(page.getByText('NC, SC', { exact: true })).toBeVisible();
  await expect(profileDialog).toContainText('Capabilities (2)');
  await expect(profileDialog).toContainText('Commercial offerings (2)');
  await page.getByRole('button', { name: 'Close Profile & weights' }).click();

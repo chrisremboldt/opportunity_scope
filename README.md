@@ -1,53 +1,127 @@
 # Opportunity Scope
 
-Local-first autonomous market intelligence, profit-pool mapping, and handshake discovery engine—powered locally by the Claude Code CLI (`claude`).
+Local-first market intelligence, ecosystem profit-pool mapping, and B2B lead discovery engine—powered on your own machine by **Claude Code (`claude`)** or **OpenAI Codex CLI (`codex`)**.
 
-**Opportunity Scope is built with interchangeable operator & geographic packs** so anyone—across any profession, skill set, or city/state—can clone this engine repository and run it against their own strengths and local market, while keeping their personal profile, contacts, notes, and accumulated research inside a separate git-ignored folder or their own private Workspace Git repository.
+Opportunity Scope separates realized customer cash flow from growth hype and guides startups, founders, and independent operators through a **3-step lead-generation workflow**—while keeping your strategy, target accounts, contacts, and notes 100% private on your local disk (or in your own private Git repo).
 
 ---
 
-## How the Pluggable Workspace Architecture Works
+## How Opportunity Scope Generates Leads (The 3-Step Workflow)
 
-| Layer | Where It Lives | Shared or Private? |
-|---|---|---|
-| **1. Engine Repo (`opportunity_scope`)** | This repository | **Shareable** with spouse, friends, or peers in any profession or U.S. state. Zero personal bio or city specifics hardcoded. |
-| **2. Workspace Directory (`SCOPE_WORKSPACE_DIR`)** | `./workspace` (default, git-ignored) **or** a sibling private repo (e.g., `../opportunity_scope_<yourname>`) | **100% Private to each user.** Holds `pack/*.json` (your skills, offers, home city/CBSA, local orgs), runtime SQLite DB, git-diffable `state/*.jsonl`, and readable Markdown dossiers (`briefs/TODAY.md`, `briefs/pursuits/*.md`). |
+Instead of scraping noisy cold lists at random, Opportunity Scope works top-down from verified economic health to reachable decision-makers:
 
-### Setup Option A — Fresh Clone for a Spouse or Friend (60-Second Onboarding)
+1. **Step 1 — Discover Which Industry Areas Are Thriving**
+   Pulls official **US Census County Business Patterns (CBP)** establishment and payroll density alongside BLS/BEA/QFR/SEC realized revenue growth, operating margins, and funded customer backlogs—separating real operating cash flow from long-range forecasts or investor hype.
+2. **Step 2 — Map Who Serves Those Industries (and Who Serves *Those* Companies)**
+   Traces the full value chain upstream and downstream—mapping companies inside thriving sectors, **vendors/suppliers/contractors serving them**, and **companies serving *those* suppliers**—to pinpoint buyer segments with urgent bottlenecks, pricing power, and budget.
+3. **Step 3 — Find Reachable Companies & Decision-Makers**
+   Identifies concrete target accounts and budget-holding decision-makers (screening out locked branch offices without purchasing authority), tailored to your deal size, ideal headcount/revenue band, and geographic reach:
+   - **State-by-state** (e.g., `NC`, or `NC, SC, VA`)
+   - **Specific US cities/metros** (e.g., `Raleigh, NC; Charlotte, NC; Atlanta, GA`)
+   - **Entire United States** (nationwide search for remote/SaaS teams)
+   - **Local drive-time tiers** (45 / 90 / 240-minute rings around a home ZIP)
 
-1. Install Bun 1.3 or newer, clone `opportunity_scope`, run `bun install`, and run `bun dev` (install Claude Code and authenticate with `claude login`, or set `ANTHROPIC_API_KEY`, for research). Open http://127.0.0.1:5173.
-2. Leave `.env` unset (it defaults to `./workspace`).
-3. On first open, the **Onboarding Wizard** asks for your Name, City/State/ZIP, target engagement size, and a short paragraph about your skills/background—then Claude automatically builds your custom `workspace/pack/*.json`, maps surrounding drive-time cities & Census MSA code, scouts local associations, and launches your personalized Briefing.
+---
 
-### Setup Option B — Two-Repo Power Setup (Syncing Your Work to a Private Repo)
+## Quickstart (Recommended): Set Up with Your Coding Agent
 
-1. Create your own private workspace repo alongside this folder (e.g., `../opportunity_scope_<yourname>`).
-2. Copy `.env.example` to `.env` and set:
-   ```ini
-   SCOPE_WORKSPACE_DIR=../opportunity_scope_<yourname>
+Open this folder in **Claude Code, OpenAI Codex, Cursor, Windsurf, Gemini CLI, or Antigravity** and paste:
+
+```text
+Set up Opportunity Scope for my business following docs/AGENT_SETUP.md.
+```
+
+Your coding agent will automatically:
+1. Check **Bun (`>= 1.3`)**, install dependencies, detect your logged-in agent CLI (`claude` or `codex`), and configure `.env` (including optional free `CENSUS_API_KEY` signup at https://api.census.gov/data/key_signup.html).
+2. Run a structured **2-part Operator Discovery Interview** (what you sell, contract sizes, ideal buyer headcount/titles, target industries & value-chain angle, geographic scope, and warm vs. outbound reachability).
+3. Write your tailored `workspace/pack/*`, verify the database, launch Opportunity Scope locally, wire up the **Opportunity Scope MCP server + CLI + skill**, and offer to kick off **Step 1 (Industry Scan)**.
+
+See **[`docs/AGENT_SETUP.md`](./docs/AGENT_SETUP.md)** for the complete setup & interview playbook.
+
+---
+
+## What Information You Enter
+
+Whether you set up through your coding agent, the browser **Onboarding Wizard**, or the **Profile & weights** drawer, Opportunity Scope parameterizes every prompt and score around:
+
+| Input | Why It Matters |
+|---|---|
+| **What you build/sell & concrete offerings** | Matches your product, pilot, or service (and contract floor/target USD) against real value-chain bottlenecks. |
+| **Ideal buyer size & ownership** | Filters and scores companies by employee count (`min`–`max`), revenue band, owner-led preference, and decision-maker titles. |
+| **Starting industries & value-chain layer** | Starts from 25 US sectors + any custom verticals/NAICS codes you add—evaluating end-markets, companies serving them, or vendors serving *those* companies. |
+| **Geographic scope (`geography_mode`)** | Focuses Step 3 hunts on **states** (`NC, SC, VA`), **cities** (`Raleigh, NC; Charlotte, NC`), **nationwide US**, or **local drive-time tiers**. |
+| **Reachability mode (`allow_cold_outreach`)** | Choose **outbound + warm** (recommended for startups) or **strictly warm intros / in-person events**. |
+| **Operator thesis (`operator_thesis.md`)** | Captures warm contacts, trade associations, strong-fit signals, and explicit sectors or buyer types to skip. |
+
+---
+
+## Alternative: Manual Browser Setup
+
+1. Install [Bun](https://bun.sh) (`>= 1.3`) and authenticate either Claude Code (`claude login` / `ANTHROPIC_API_KEY`) or Codex CLI (`codex login` / `CODEX_API_KEY`).
+2. Install dependencies and start the workspace:
+   ```bash
+   cp -n .env.example .env
+   bun install
+   bun dev
    ```
-3. Every research run, messy field note, dossier update, and score change automatically updates `<SCOPE_WORKSPACE_DIR>/state/*.jsonl` and `<SCOPE_WORKSPACE_DIR>/briefs/*.md`, and the **Workspace Sync** button in the top bar commits & pushes your latest intelligence straight to your private repo (readable anytime on GitHub Mobile).
+   *(Optional: add a free `CENSUS_API_KEY` from https://api.census.gov/data/key_signup.html to `.env` for official Census establishment & payroll counts.)*
+3. Open **http://127.0.0.1:5173** (API runs on `http://127.0.0.1:4310`; for single-port production mode run `bun run build && bun start` and open `http://127.0.0.1:4310`).
+4. Complete the **Onboarding Wizard** in the browser—choose your **Geographic scope**, deal size, buyer headcount bounds, and background—and click **Build my workspace**.
 
 ---
 
-## Running and verifying
+## Pluggable Two-Repo Architecture & Private Workspace Git Sync
 
-`bun dev` runs the API on `127.0.0.1:4310` and the development UI on `127.0.0.1:5173`. The API stays up during source edits so in-flight research can finish. Run `bun run build` followed by `bun start` to serve the built UI from the API. Set `PORT` for the API port, `CLAUDE_BIN` to choose a Claude Code executable, and `CLAUDE_MODEL` to pin a model. Restart the API manually after server code changes. Set `CENSUS_API_KEY` to include County Business Patterns establishment counts in Macro Radar. A new workspace can load the example pack or use the onboarding research run.
+| Layer | Location | Shared or Private? |
+|---|---|---|
+| **Engine Repo (`opportunity_scope`)** | This repository | **100% Shareable.** Zero personal identity, company, or location hardcoded in `src/`. |
+| **Workspace (`SCOPE_WORKSPACE_DIR`)** | `./workspace` (git-ignored default) **or** a sibling private repo (`../opportunity_scope_<yourname>`) | **100% Private.** Stores `pack/*.json`, `pack/operator_thesis.md`, SQLite DB, git-diffable `state/*.jsonl`, and readable Markdown dossiers (`briefs/TODAY.md`, `briefs/pursuits/*.md`). |
 
-Use `bun run typecheck`, `bun test`, `bun run build`, and `bun run test:e2e` to verify changes. Research requires a working Claude Code login and network access. Records produced by research are written directly to the workspace; review evidence and counterevidence in the dossier. Private notes and operator edits are protected from subsequent research. The app does not send outreach.
-
-The workspace database, runs, and backups are local runtime artifacts. Track only the pack, JSONL state, Markdown briefs, and excerpts in a private workspace repository. Workspace sync commits those paths and pushes when requested; ensure the remote is private before using it.
+To sync your workspace to a private Git repository:
+1. Create a private Git repo alongside this folder (e.g., `../opportunity_scope_acme`) and set `SCOPE_WORKSPACE_DIR=../opportunity_scope_acme` in `.env`.
+2. Every research run, field note, score override, and dossier edit exports deterministic `state/*.jsonl` and `briefs/*.md`. Click **Commit & push workspace** in **Profile & weights** anytime to push updates to your private remote.
 
 ---
 
-## Instructions for Coding Agents
+## Operating via Web UI, CLI, or MCP
 
-Read these documents in order before writing code:
+All three interfaces share the exact same local SQLite database and workspace pack:
 
-1. **[`AGENTS.md`](./AGENTS.md)** — Mandatory two-repo parameterization rules, architectural invariants, Claude Code CLI flags, and anti-bloat test rules.
-2. **[`docs/SPEC.md`](./docs/SPEC.md)** — Complete v3 Engineering Specification.
-3. **[`docs/ECONOMIC_FRAMEWORK.md`](./docs/ECONOMIC_FRAMEWORK.md)** — Universal economic reasoning and analytical safeguards.
-4. **[`docs/BUILD_PROMPT.md`](./docs/BUILD_PROMPT.md)** — Copy-paste kickoff prompt for executing the Milestone 1–5 goal-march build.
+- **Web UI (`http://127.0.0.1:5173`):**
+  - **Briefing:** Live 3-step lead funnel status, ranked handshake pursuits, upcoming industry events, and due follow-ups.
+  - **Macro & Profit Pools:** Growth × financial health plot, `+ Add custom industry`, and per-industry 3-step research controls (*Scan* → *Deep dive & value chain* → *Find opportunities*).
+  - **Pursuits:** Unified single-page dossiers with decision-makers, buying authority checks, warm/outbound paths, disconfirming evidence, private notes, and `Ask Scope` red-teaming.
+  - **Command Omnibar (`Cmd+K`):** Dispatch custom research missions or paste messy meeting/call notes for automatic enrichment.
+- **CLI (`bun run scope`):**
+  ```bash
+  bun run scope status                  # Check workspace, geography, and agent health
+  bun run scope industries              # List industries & 3-step research coverage
+  bun run scope add-industry --name "Industrial Distributors" --naics "423610,423830"
+  bun run scope scan                    # Step 1: Census + macro industry scan
+  bun run scope deep-dive <industry>    # Step 2: Value-chain & ecosystem profit pools
+  bun run scope hunt [industry]         # Step 3: Find reachable companies & buyers
+  bun run scope pursuits                # List ranked target companies
+  bun run scope dossier <company-id>    # Read full Markdown company dossier
+  bun run scope note "Met VP Ops..."    # Capture & enrich a firsthand note
+  bun run scope briefing                # Print today's briefing
+  ```
+- **MCP Server (`bun run mcp` / `.mcp.json`):**
+  Exposes `scope_status`, `scope_configure_pack`, `scope_list_industries`, `scope_add_industry`, `scope_trigger_run`, `scope_get_runs`, `scope_list_pursuits`, `scope_get_dossier`, and `scope_today_briefing` directly to Claude Code, Codex, Cursor, and any MCP client.
+
+> **Privacy & Safety:** Research outputs write directly to your local workspace; operator edits and private notes (`operator_locked = 1`) are never overwritten by future AI runs. Opportunity Scope performs research only and **never** sends autonomous outreach.
+
+---
+
+## Developer Verification
+
+```bash
+bun run typecheck
+bun test
+bun run build
+bun run test:e2e
+```
+
+For architectural invariants and engine contribution rules, read [`AGENTS.md`](./AGENTS.md), [`docs/SPEC.md`](./docs/SPEC.md), and [`docs/ECONOMIC_FRAMEWORK.md`](./docs/ECONOMIC_FRAMEWORK.md).
 
 ---
 

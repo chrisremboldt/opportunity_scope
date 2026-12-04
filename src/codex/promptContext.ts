@@ -15,7 +15,9 @@ interface PromptOptions {
 
 export function buildPromptContext(db: Database, focus?: PromptFocus, options: PromptOptions = {}): string {
   const profile = (db.query("SELECT * FROM operator_profile WHERE id='default'").get() ?? {}) as Record<string, unknown>;
-  const geography = Object.fromEntries(Object.entries(profile).filter(([key]) => /^(home_|origin_zip|cbsa_code|tier[123]_)/.test(key)));
+  const geography = Object.fromEntries(
+    Object.entries(profile).filter(([key]) => /^(geography_mode|target_states_json|target_cities_json|home_|origin_zip|cbsa_code|tier[123]_)/.test(key)),
+  );
   const operator = Object.fromEntries(Object.entries(profile).filter(([key]) => !Object.hasOwn(geography, key)));
   const capabilities = db.query('SELECT * FROM operator_capabilities ORDER BY name').all();
   const offerings = db.query('SELECT * FROM commercial_offerings ORDER BY name').all();

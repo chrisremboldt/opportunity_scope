@@ -15,6 +15,51 @@ import EventsNetworkView from './views/EventsNetworkView';
 
 const views = ['Briefing', 'Macro & Profit Pools', 'Pursuits', 'Events & Network'] as const;
 
+function parseStringList(raw: unknown): string[] {
+  if (Array.isArray(raw)) return raw.map(v => String(v).trim()).filter(Boolean);
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed.map(v => String(v).trim()).filter(Boolean);
+    } catch {
+      return raw.split(/[,;]+/).map(v => v.trim()).filter(Boolean);
+    }
+  }
+  return [];
+}
+
+function formatTerritoryRegion(profile: Record<string, unknown>): string {
+  const mode = str(profile.geography_mode, 'local_tiers');
+  const customLabel = str(profile.home_region_label).trim();
+  if (mode === 'us_national') {
+    return customLabel || 'United States';
+  }
+  if (mode === 'states') {
+    const states = parseStringList(profile.target_states ?? profile.target_states_json);
+    if (states.length > 0) {
+      return states.length <= 5 ? states.join(', ') : `${states.slice(0, 4).join(', ')} +${states.length - 4}`;
+    }
+    return customLabel || str(profile.home_state, 'Selected states');
+  }
+  if (mode === 'cities') {
+    const cities = parseStringList(profile.target_cities ?? profile.target_cities_json);
+    if (cities.length > 0) {
+      return cities.length <= 2 ? cities.join(' · ') : `${cities.slice(0, 2).join(' · ')} +${cities.length - 2} cities`;
+    }
+    return customLabel || str(profile.home_city, 'Selected cities');
+  }
+  return str(profile.home_region_label ?? profile.home_city, 'Your region');
+}
+
+function formatAgentProvider(health: Record<string, unknown>): string {
+  const explicit = str(health.provider_label ?? health.label).trim();
+  if (explicit) return explicit;
+  const raw = str(health.provider ?? health.activeProvider ?? health.agent ?? health.binary).toLowerCase();
+  if (raw.includes('codex')) return 'Codex CLI';
+  if (raw.includes('claude')) return 'Claude Code';
+  return 'Claude Code';
+}
+
 export default function App() {
   const client = useQueryClient();
   const [view, setView] = useState<string>('Briefing');
@@ -30,8 +75,14 @@ export default function App() {
     queryFn: () => api('/profile'),
     refetchInterval: query => (obj(query.state.data).is_initialized ? false : 3000),
   });
+  const healthQuery = useQuery({
+    queryKey: ['runs-health'],
+    queryFn: () => api('/runs/health'),
+    staleTime: 60_000,
+  });
   const profile = obj(profileQuery.data);
   const initialized = Boolean(profile.is_initialized);
+  const agentLabel = formatAgentProvider(obj(healthQuery.data));
 
   const briefing = useQuery({
     queryKey: ['briefing', lowCoverage],
@@ -147,7 +198,7 @@ export default function App() {
   }
   if (!initialized) return <OnboardingWizard onDone={refresh} />;
 
-  const region = str(profile.home_region_label ?? profile.home_city, 'Your region');
+  const region = formatTerritoryRegion(profile);
   const totals = obj(ledger.data);
   const industryList = Array.isArray(industries.data) ? rows(industries.data) : rows(obj(industries.data).industries);
   const pursuitList = Array.isArray(pursuits.data) ? rows(pursuits.data) : rows(obj(pursuits.data).pursuits);
@@ -240,12 +291,13 @@ export default function App() {
             <span className="meta-label">ACTIVE TERRITORY</span>
             <strong>{region}</strong>
             <p>
-              {[profile.home_city, profile.home_state].filter(Boolean).map(String).join(', ')}
+              {[profile.home_city, profile.home_state].filter(Boolean).map(String).join(', ') ||
+                (str(profile.geography_mode) === 'us_national' ? 'Nationwide scope' : '')}
               {profile.cbsa_code ? ` · CBSA ${str(profile.cbsa_code)}` : ''}
             </p>
             <span className="connection">
               <i aria-hidden="true" />
-              Local SQLite · Claude Code
+              Local SQLite · {agentLabel}
             </span>
           </div>
         </aside>
@@ -278,9 +330,11 @@ export default function App() {
               lowCoverage={lowCoverage}
               setLowCoverage={setLowCoverage}
               data={briefingObj}
+              industries={industryList}
               region={region}
               onPursuit={openPursuit}
               onNavigate={setView}
+              onScan={() => void trigger('macroScan')}
               onHunt={() => void trigger('localMarketHunt')}
               onScout={() => void trigger('eventScout')}
             />
@@ -334,12 +388,12 @@ export default function App() {
       {drawer === 'ledger' && <CashLedgerDrawer onClose={() => setDrawer('')} />}
       {drawer === 'profile' && <ProfileSettingsDrawer profile={profile} onClose={() => setDrawer('')} />}
       {drawer === 'copilot' && <CopilotDrawer focus={copilotFocus} onClose={() => setDrawer('')} />}
-      {drawer === 'activity' && <Activity onClose={() => setDrawer('')} />}
+      {drawer === 'activity' && <Activity agentLabel={agentLabel} onClose={() => setDrawer('')} />}
     </div>
   );
 }
 
-function Activity({ onClose }: { onClose: () => void }) {
+function Activity({ agentLabel, onClose }: { agentLabel: string; onClose: () => void }) {
   const client = useQueryClient();
   const { data } = useQuery({ queryKey: ['runs'], queryFn: () => api('/runs'), refetchInterval: 2500 });
   const runs = Array.isArray(data) ? rows(data) : rows(obj(data).runs);
@@ -358,7 +412,7 @@ function Activity({ onClose }: { onClose: () => void }) {
             ×
           </button>
         </div>
-        <p className="drawer-intro">Autonomous Claude Code runs commit validated citations and records directly to SQLite.</p>
+        <p className="drawer-intro">Autonomous {agentLabel} runs commit validated citations and records directly to SQLite.</p>
         {runs.length ? (
           runs.map((r, n) => {
             const status = str(r.status);

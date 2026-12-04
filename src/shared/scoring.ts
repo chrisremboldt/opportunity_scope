@@ -7,6 +7,13 @@ export const defaultWeights = {
   buyer_segment: { buyer_financial_health:.3, urgent_funded_problems:.25, decision_maker_access:.2, economic_growth:.15, operator_skill_advantage:.1 },
   company_handshake: { decision_maker_access:.3, local_geo_meeting_practicality:.2, relationship_or_event_path:.2, buyer_capacity_and_urgency:.2, operator_credibility_fit:.1 },
 };
+export const nonLocalHandshakeWeights: Weights = {
+  decision_maker_access: 0.35,
+  local_geo_meeting_practicality: 0.05,
+  relationship_or_event_path: 0.15,
+  buyer_capacity_and_urgency: 0.30,
+  operator_credibility_fit: 0.15,
+};
 export function scoreDimensions(dimensions: Dimensions, weights: Weights) {
   const entries = Object.entries(weights); const total = entries.reduce((n,[,w])=>n+w,0);
   if (!entries.length || entries.some(([,w])=>!Number.isFinite(w) || w<=0) || Math.abs(total-1)>0.000001) throw new Error('Weights must be positive and sum to 1');
@@ -71,9 +78,11 @@ const legacyMetricDimensions: Record<string, string> = {
 };
 
 type ScoringProfile = {
+  geography_mode: string | null;
   scoring_weights_json: string | null;
   target_buyer_revenue_min_usd: number | null;
   target_buyer_revenue_max_usd: number | null;
+  target_buyer_employee_min: number | null;
   target_buyer_employee_max: number | null;
   prefer_owner_led_buyers: number | null;
 };
@@ -150,7 +159,10 @@ function handshakeContext(db: Database, id: string, evidence: Evidence[], profil
     procurement_friction: company?.procurement_friction,
     outside_target_size: revenue != null
       ? min <= max && (revenue < min || revenue > max)
-      : employeeCount != null && profile?.target_buyer_employee_max != null && employeeCount > profile.target_buyer_employee_max,
+      : employeeCount != null && (
+          (profile?.target_buyer_employee_min != null && employeeCount < profile.target_buyer_employee_min) ||
+          (profile?.target_buyer_employee_max != null && employeeCount > profile.target_buyer_employee_max)
+        ),
     owner_led_mismatch: profile?.prefer_owner_led_buyers === 1 && evidence.length > 0 &&
       company?.local_purchasing_authority !== 'confirmed' &&
       ['pe_backed_platform','public','subsidiary','franchise'].includes(company?.ownership_type ?? ''),
@@ -169,8 +181,8 @@ function handshakeContext(db: Database, id: string, evidence: Evidence[], profil
 /** Recalculate automatic assessments when evidence, meetings or weights change. */
 export function recomputeAssessments(db: Database): boolean {
   const profile = db.query(`
-    SELECT scoring_weights_json, target_buyer_revenue_min_usd, target_buyer_revenue_max_usd,
-      target_buyer_employee_max, prefer_owner_led_buyers FROM operator_profile WHERE id='default'
+    SELECT geography_mode, scoring_weights_json, target_buyer_revenue_min_usd, target_buyer_revenue_max_usd,
+      target_buyer_employee_min, target_buyer_employee_max, prefer_owner_led_buyers FROM operator_profile WHERE id='default'
   `).get() as ScoringProfile | null;
   let configured: Record<string, Weights> = {};
   try { configured = JSON.parse(profile?.scoring_weights_json || '{}') ?? {}; } catch { /* use defaults */ }
@@ -199,7 +211,11 @@ export function recomputeAssessments(db: Database): boolean {
     let ratings: Dimensions;
     try { ratings = JSON.parse(assessment.dimensions_json ?? '{}') as Dimensions; } catch { continue; }
     if (!ratings || Array.isArray(ratings) || typeof ratings !== 'object') continue;
-    const weights = configured[kind] ?? defaultWeights[kind];
+    const weights = configured[kind] ?? (
+      type === 'company_handshake' && profile?.geography_mode && profile.geography_mode !== 'local_tiers'
+        ? nonLocalHandshakeWeights
+        : defaultWeights[kind]
+    );
     const evidence = freshEvidence(db, type, assessment.subject_id, now);
     const supported = evidenceDimensions(type, evidence);
     const dimensions = Object.fromEntries(Object.keys(weights).map(key => [key, supported.has(key) ? ratings[key] ?? null : null]));

@@ -5,20 +5,24 @@ import { join, resolve } from 'node:path';
 import { bootstrapWorkspace } from '../src/db/bootstrap';
 import { upsertRecord } from '../src/db/upsert';
 import { createRunner } from '../src/codex/runner';
-import { claudeHealth } from '../src/codex/adapter';
-import { fetchCensusCbp } from '../src/ingest/censusCbp';
+import { agentHealth, claudeHealth, executeClaudeWithMeta, toCodexJsonSchema } from '../src/codex/adapter';
+import { fetchCensusCbp, fetchCensusCbpForScope } from '../src/ingest/censusCbp';
+import { runScopeCli } from '../src/cli/scope';
+import { handleMcpRequest, MCP_TOOLS } from '../src/mcp/server';
 import { Hono } from 'hono';
 import { buildRouteContext } from '../src/server/routes/context';
 import { registerOmnibarRoutes } from '../src/server/routes/omnibar';
 import { registerPursuitRoutes } from '../src/server/routes/pursuits';
 import { registerBriefingRoutes } from '../src/server/routes/briefing';
 
-const saved = Object.fromEntries(['CLAUDE_BIN','FAKE_CLAUDE_OUTPUT','FAKE_CLAUDE_ARGS','FAKE_CLAUDE_PROMPT'].map(key=>[key,process.env[key]]));
+const saved = Object.fromEntries(['CLAUDE_BIN','FAKE_CLAUDE_OUTPUT','FAKE_CLAUDE_ARGS','FAKE_CLAUDE_PROMPT','SCOPE_AGENT_PROVIDER','CODEX_BIN','CODEX_API_KEY','FAKE_CODEX_OUTPUT','FAKE_CODEX_ARGS','FAKE_CODEX_PROMPT','FAKE_CODEX_FAIL_ONCE_FILE'].map(key=>[key,process.env[key]]));
 afterEach(()=>{ for (const [k,v] of Object.entries(saved)) if(v===undefined) delete process.env[k]; else process.env[k]=v; });
 const research = () => ({ summary:'Found a cited lead', sources:[{title:'Company site',url:'https://example.com/about',publisher:'Example',source_category:'company_site',excerpt:'Example Works operates locally from Metro, XY.'}], industries:[], value_chain_nodes:[], buyer_segments:[], companies:[{operator_assertion:null as string | null,name:'Example Works',website:'https://example.com',city:'Metro',state:'XY',industry_name:null,buyer_segment_name:null,geographic_tier:null,estimated_drive_minutes:null,ownership_type:'unknown',employee_band:null,growth_signals:[],systems_or_ops_notes:null,facility_role:'operating_site_unknown_authority',local_purchasing_authority:'unknown',revenue_band:null,financial_health_signal:'unknown',why_now_summary:'Possible demand',disconfirming_notes:'Budget unverified',source_url:'https://example.com/about'}], people:[], opportunities:[], networking_orgs:[], events:[], claims:[{statement:'The company operates locally',claim_type:'observed_fact',polarity:'supporting',source_url:'https://example.com/about',subject_type:'company',subject_name:'Example Works'}], assessments:[] });
 const onboarding = { summary:'Workspace ready', profile:{name:'Sample',headline:null,bio_summary:'Operations',sales_background:null,domain_and_delivery_background:null,home_city:'Metro',home_state:'XY',home_country:'US',origin_zip:'11111',home_region_label:'Metro Region',cbsa_code:null,tier1_cities:['Metro'],tier2_cities:[],tier3_cities:[],min_engagement_usd:1,target_engagement_usd:2,spendable_bd_budget_usd:3},capabilities:[{name:'Operations',category:'operations',kind:'delivery',proficiency:4,evidence_summary:null,transferable_to:null}],offerings:[],local_orgs:[],sources:[] };
 function setup() {
   const workspace=mkdtempSync(join(tmpdir(),'scope-claude-'));
+  // An operator's own .env must not choose the provider under test.
+  process.env.SCOPE_AGENT_PROVIDER='auto'; delete process.env.CODEX_BIN;
   process.env.CLAUDE_BIN=resolve('tests/fixtures/fake-claude.sh');
   process.env.FAKE_CLAUDE_OUTPUT=join(workspace,'fixture.json');
   process.env.FAKE_CLAUDE_ARGS=join(workspace,'args.txt');
@@ -286,8 +290,275 @@ describe('Claude adapter and autonomous runner',()=>{
     }
   });
   test('local Claude Code version is probed without a research run',async()=>{
-    delete process.env.CLAUDE_BIN;
+    delete process.env.CLAUDE_BIN; process.env.SCOPE_AGENT_PROVIDER='claude';
     const health=await claudeHealth();
-    expect(health.ok).toBe(true); expect(health.version).toContain('Claude Code');
+    expect(health.ok).toBe(true); expect(health.version).toContain('Claude Code'); expect(health.provider).toBe('claude');
+  });
+});
+
+function setupCodex() {
+  const workspace = mkdtempSync(join(tmpdir(), 'scope-codex-'));
+  process.env.SCOPE_AGENT_PROVIDER = 'codex';
+  process.env.CODEX_BIN = resolve('tests/fixtures/fake-codex.sh');
+  process.env.CLAUDE_BIN = resolve('tests/fixtures/fake-claude.sh');
+  delete process.env.CODEX_API_KEY;
+  process.env.FAKE_CODEX_OUTPUT = join(workspace, 'fixture.json');
+  process.env.FAKE_CODEX_ARGS = join(workspace, 'args.txt');
+  process.env.FAKE_CODEX_PROMPT = join(workspace, 'prompt.txt');
+  return workspace;
+}
+
+describe('Codex CLI provider', () => {
+  test('runs research with a strict output schema, live search and no session persistence', async () => {
+    const workspace = setupCodex();
+    const { db } = bootstrapWorkspace(workspace);
+    try {
+      const runner = createRunner(db, workspace);
+      writeFileSync(process.env.FAKE_CODEX_OUTPUT!, JSON.stringify(research()));
+      const events: unknown[] = [];
+      runner.subscribe(event => events.push(event.type));
+      const id = runner.trigger('customMission', { text: 'Research this market' });
+      await runner.wait(id);
+      expect(db.query('SELECT status, tokens_used FROM agent_runs WHERE id=?').get(id)).toEqual({ status: 'completed', tokens_used: 200 });
+      expect(db.query("SELECT id FROM companies WHERE name='Example Works'").get()).toBeTruthy();
+      expect(events).toContain('progress');
+
+      const args = readFileSync(process.env.FAKE_CODEX_ARGS!, 'utf8').split('\n');
+      expect(args.slice(0, 3)).toEqual(['exec', '-c', 'web_search="live"']);
+      for (const flag of ['--json', '--output-schema', '-o', '--sandbox', 'read-only', '--skip-git-repo-check', '--ephemeral']) expect(args).toContain(flag);
+      expect(args).not.toContain('resume');
+      expect(args.filter(Boolean).at(-1)).toBe('-');
+      const prompt = readFileSync(process.env.FAKE_CODEX_PROMPT!, 'utf8');
+      for (const block of ['<operator_context>', '<geography_context>', '<adaptive_memory>']) expect(prompt).toContain(block);
+
+      // Codex rejects a schema unless every object closes its properties and requires all of them.
+      const open: string[] = [];
+      const walk = (node: unknown, path: string) => {
+        if (Array.isArray(node)) return node.forEach((item, index) => walk(item, `${path}[${index}]`));
+        if (!node || typeof node !== 'object') return;
+        const value = node as Record<string, unknown>;
+        if (value.type === 'object' && value.properties) {
+          const keys = Object.keys(value.properties as object);
+          if (value.additionalProperties !== false || JSON.stringify(value.required) !== JSON.stringify(keys)) open.push(path);
+        }
+        for (const [key, child] of Object.entries(value)) walk(child, `${path}.${key}`);
+      };
+      const schema = JSON.parse(readFileSync(join(workspace, 'runs', `${id}.schema.json`), 'utf8'));
+      walk(schema, '$');
+      expect(open).toEqual([]);
+      expect(JSON.stringify(schema)).not.toContain('"default"');
+      expect(toCodexJsonSchema({ type: 'object', properties: { a: { type: 'string', default: 'x' }, b: { type: 'object', properties: { c: { type: 'number' } } } }, required: ['a'] })).toEqual({
+        type: 'object',
+        properties: { a: { type: 'string' }, b: { type: 'object', properties: { c: { type: 'number' } }, additionalProperties: false, required: ['c'] } },
+        required: ['a', 'b'],
+        additionalProperties: false,
+      });
+    } finally { db.close(); }
+  });
+
+  test('health reports the selected provider and both installations', async () => {
+    setupCodex();
+    const codex = await agentHealth();
+    expect(codex).toMatchObject({ provider: 'codex', ok: true, hasAuth: true, binary: process.env.CODEX_BIN });
+    expect(codex.version).toContain('Codex CLI');
+    expect(codex.providers.claude.version).toContain('Claude Code');
+    // With no explicit choice, a configured Claude binary wins.
+    process.env.SCOPE_AGENT_PROVIDER = 'auto';
+    expect((await agentHealth()).provider).toBe('claude');
+    delete process.env.CLAUDE_BIN;
+    expect((await agentHealth()).provider).toBe('codex');
+    process.env.SCOPE_AGENT_PROVIDER = 'gemini';
+    await expect(agentHealth()).rejects.toThrow('Unsupported SCOPE_AGENT_PROVIDER');
+  });
+
+  test('a thread that cannot be resumed starts a fresh run', async () => {
+    const workspace = setupCodex();
+    mkdirSync(join(workspace, 'runs'), { recursive: true });
+    writeFileSync(process.env.FAKE_CODEX_OUTPUT!, JSON.stringify({ summary: 'Answer ready', answer: 'Recovered.' }));
+    const request = { workspaceDir: workspace, runId: 'resume-run', prompt: 'Challenge that', schema: { type: 'object', properties: { summary: { type: 'string' }, answer: { type: 'string' } } } };
+    const sessions: unknown[] = [];
+    const resumed = await executeClaudeWithMeta({ ...request, resumeSessionId: 'thread-1', onEvent: event => { const e = event as { subtype?: string; session_id?: string }; if (e.subtype === 'init') sessions.push(e.session_id); } });
+    expect(resumed).toEqual({ output: { summary: 'Answer ready', answer: 'Recovered.' }, tokensUsed: 200 });
+    expect(sessions).toEqual(['22222222-2222-4222-8222-222222222222']);
+    const resumeArgs = readFileSync(process.env.FAKE_CODEX_ARGS!, 'utf8').split('\n');
+    expect(resumeArgs).toContain('resume'); expect(resumeArgs).toContain('thread-1'); expect(resumeArgs).not.toContain('--ephemeral');
+
+    process.env.FAKE_CODEX_FAIL_ONCE_FILE = join(workspace, 'fail-once');
+    writeFileSync(process.env.FAKE_CODEX_FAIL_ONCE_FILE, '1');
+    const recovered = await executeClaudeWithMeta({ ...request, resumeSessionId: 'missing-thread' });
+    expect(recovered.output).toEqual({ summary: 'Answer ready', answer: 'Recovered.' });
+    const freshArgs = readFileSync(process.env.FAKE_CODEX_ARGS!, 'utf8').split('\n');
+    expect(freshArgs).not.toContain('resume'); expect(freshArgs).toContain('--output-schema');
+  });
+});
+
+describe('Geographic scope beyond local tiers', () => {
+  const industryRow = { id: 'scope-industry', name: 'Scoped Sector', slug: 'scoped-sector', research_depth: 'deep_dived' };
+  const scopedHunt = (state: string, city: string) => {
+    const base = research();
+    return { ...base, companies: [{ ...base.companies[0]!, industry_name: industryRow.name, city, state, geographic_tier: 4 }] };
+  };
+  function scopedRunner(profile: Record<string, unknown>) {
+    const { workspace, db, runner } = setup();
+    upsertRecord(db, 'operator_profile', { id: 'default', is_initialized: 1, name: 'Operator', ...profile }, 'operator');
+    upsertRecord(db, 'industries', industryRow, 'public_data');
+    upsertRecord(db, 'value_chain_nodes', { id: 'scope-node', industry_id: industryRow.id, role_name: 'Supplier' }, 'public_data');
+    const hunt = async (state: string, city: string) => {
+      setOutput(scopedHunt(state, city));
+      const id = runner.trigger('localMarketHunt', { industry_id: industryRow.id });
+      await runner.wait(id);
+      return db.query('SELECT status, error_message FROM agent_runs WHERE id=?').get(id) as { status: string; error_message: string | null };
+    };
+    return { workspace, db, hunt };
+  }
+
+  test('a state-by-state hunt keeps out-of-drive-range companies in the chosen states and rejects others', async () => {
+    const { db, hunt } = scopedRunner({ geography_mode: 'states', target_states: ['NC', 'SC'] });
+    try {
+      const outside = await hunt('TX', 'Austin');
+      expect(outside.status).toBe('failed'); expect(outside.error_message).toContain('outside the selected target states (NC, SC)');
+      expect(db.query("SELECT id FROM companies WHERE name='Example Works'").get()).toBeNull();
+      expect((await hunt('NC', 'Raleigh')).status).toBe('completed');
+      expect(db.query("SELECT state, geographic_tier, industry_id FROM companies WHERE name='Example Works'").get()).toEqual({ state: 'NC', geographic_tier: 4, industry_id: industryRow.id });
+      const prompt = readFileSync(process.env.FAKE_CLAUDE_PROMPT!, 'utf8');
+      expect(prompt).toContain('"geography_mode": "states"'); expect(prompt).toContain('target_states_json');
+    } finally { db.close(); }
+  });
+
+  test('a city hunt accepts the metro around a target city and a nationwide hunt accepts any state', async () => {
+    const cities = scopedRunner({ geography_mode: 'cities', target_cities: ['Raleigh, NC', 'Atlanta, GA'] });
+    try {
+      expect((await cities.hunt('TX', 'Austin')).status).toBe('failed');
+      expect((await cities.hunt('NC', 'Cary')).status).toBe('completed');
+    } finally { cities.db.close(); }
+    const national = scopedRunner({ geography_mode: 'us_national' });
+    try { expect((await national.hunt('TX', 'Austin')).status).toBe('completed'); } finally { national.db.close(); }
+    const local = scopedRunner({});
+    try { expect((await local.hunt('TX', 'Austin')).status).toBe('failed'); } finally { local.db.close(); }
+  });
+
+  test('Census compares chosen states or the nation without a metro code', async () => {
+    const original = globalThis.fetch, prior = process.env.CENSUS_API_KEY;
+    try {
+      process.env.CENSUS_API_KEY = 'test-key';
+      const requested: string[] = [];
+      globalThis.fetch = Object.assign(async (input: RequestInfo | URL) => {
+        const u = new URL(String(input)); const area = u.searchParams.get('for')!; requested.push(`${area}|${u.searchParams.get('NAICS2017')}`);
+        const total = u.searchParams.get('NAICS2017') === '00';
+        const count = area.startsWith('us') ? (total ? '1000' : '100') : (total ? '100' : '20');
+        return new Response(JSON.stringify([['NAME', 'ESTAB', 'PAYANN', 'NAICS2017', 'LFO', 'EMPSZES'], ['Area', count, '5', u.searchParams.get('NAICS2017'), '001', '001']]));
+      }, { preconnect: original.preconnect });
+      const states = await fetchCensusCbpForScope({ mode: 'states', states: ['nc', 'SC', 'ZZ'] }, '62');
+      expect(requested.sort()).toEqual(['state:37|00', 'state:37|62', 'state:45|00', 'state:45|62', 'us:*|00', 'us:*|62']);
+      expect(states).toMatchObject({ geographyLabel: 'States NC, SC', cbsa: 'NC,SC', metro: { establishments: 40, annualPayrollThousands: 10 }, national: { establishments: 100 } });
+      expect(states.locationQuotient).toBeCloseTo(2, 10);
+      requested.length = 0;
+      const nation = await fetchCensusCbpForScope({ mode: 'us_national' }, '62');
+      expect(requested).toEqual(['us:*|62']);
+      expect(nation).toMatchObject({ geographyLabel: 'US', cbsa: 'US', locationQuotient: null, metro: { establishments: null }, national: { establishments: 100 } });
+      await expect(fetchCensusCbpForScope({ mode: 'states', states: [] }, '62')).rejects.toThrow('at least one valid US state code');
+    } finally { globalThis.fetch = original; if (prior === undefined) delete process.env.CENSUS_API_KEY; else process.env.CENSUS_API_KEY = prior; }
+  });
+});
+
+describe('Coding-agent CLI and MCP bridge', () => {
+  const pack = {
+    profile: { name: 'Sample Startup', headline: 'B2B workflow software', geography_mode: 'states', target_states: ['nc', 'sc'], target_buyer_employee_min: 20, target_buyer_employee_max: 500, allow_cold_outreach: true, min_engagement_usd: 10000, target_engagement_usd: 40000 },
+    capabilities: [{ name: 'Workflow automation', category: 'engineering', kind: 'delivery', proficiency: 5 }],
+    offerings: [{ name: 'Pilot deployment', offering_type: 'custom_implementation', typical_price_min_usd: 10000, typical_price_max_usd: 40000 }],
+    industries: [{ name: 'Specialty Logistics', naics_codes: ['488510'] }],
+    operator_thesis_md: 'Sell to operators with funded backlog.',
+  };
+  const cli = async (workspace: string, argv: string[], stdinText?: string) => {
+    const result = await runScopeCli([...argv, '--json'], { workspaceDir: workspace, stdinText });
+    return { ...result, json: JSON.parse(result.stdout) };
+  };
+
+  test('the CLI applies an interview pack, reports funnel status and adds industries', async () => {
+    setup();
+    const workspace = mkdtempSync(join(tmpdir(), 'scope-cli-'));
+    const before = await cli(workspace, ['status']);
+    expect(before.json).toMatchObject({ initialized: false, geography_mode: 'local_tiers', server: { reachable: false } });
+    expect(before.json.recommended_next_step).toContain('apply-pack');
+
+    const applied = await cli(workspace, ['apply-pack'], JSON.stringify(pack));
+    expect(applied.exitCode).toBe(0);
+    expect(applied.json).toMatchObject({ ok: true, initialized: true, profile: { name: 'Sample Startup', geography_mode: 'states', target_states: ['NC', 'SC'], allow_cold_outreach: true }, counts: { capabilities: 1, offerings: 1, industries: 26 } });
+    const savedProfile = JSON.parse(readFileSync(join(workspace, 'pack', 'profile.json'), 'utf8'));
+    expect(savedProfile).toMatchObject({ name: 'Sample Startup', geography_mode: 'states', target_states: ['NC', 'SC'], target_buyer_employee_min: 20, allow_cold_outreach: true });
+    expect(readFileSync(join(workspace, 'pack', 'operator_thesis.md'), 'utf8')).toContain('funded backlog');
+    // Named industries join the starter universe instead of replacing it, in the pack as in the database.
+    const packIndustries = JSON.parse(readFileSync(join(workspace, 'pack', 'industries.json'), 'utf8')) as { slug: string }[];
+    expect(packIndustries).toHaveLength(26); expect(packIndustries.at(-1)).toMatchObject({ name: 'Specialty Logistics', slug: 'specialty-logistics' });
+    expect(readFileSync(join(workspace, '.gitignore'), 'utf8')).toContain('db/');
+
+    const status = await cli(workspace, ['status']);
+    expect(status.json).toMatchObject({ initialized: true, operator_name: 'Sample Startup', geography: { mode: 'states', target_states: ['NC', 'SC'], allow_cold_outreach: true }, agent: { provider: 'claude', ok: true }, counts: { industries: { total: 26, scanned: 0 } } });
+    expect(status.json.recommended_next_step).toContain('scope scan');
+
+    // Re-applying the same pack is idempotent, and a restart reads the same pack without conflict.
+    expect((await cli(workspace, ['apply-pack'], JSON.stringify(pack))).json.counts).toEqual(applied.json.counts);
+    const { db } = bootstrapWorkspace(workspace);
+    expect(db.query("SELECT geography_mode, target_states_json, is_initialized FROM operator_profile WHERE id='default'").get()).toEqual({ geography_mode: 'states', target_states_json: '["NC","SC"]', is_initialized: 1 });
+    db.close();
+
+    const added = await cli(workspace, ['add-industry', '--name', 'Dental Groups', '--naics', '621210']);
+    expect(added.json).toMatchObject({ name: 'Dental Groups', slug: 'dental-groups', category_type: 'naics_sector' });
+    const listed = await cli(workspace, ['industries', '--filter', 'unscanned']);
+    const names = listed.json.map((item: { name: string }) => item.name);
+    expect(names).toHaveLength(27); expect(names).toContain('Dental Groups'); expect(names).toContain('Specialty Logistics');
+    expect(listed.json[0].research).toMatchObject({ scanned: false, deepDive: false, localOpportunities: 0 });
+    const text = await runScopeCli(['industries'], { workspaceDir: workspace });
+    expect(text.stdout).toContain('Dental Groups'); expect(text.stdout).toContain('S1:pending');
+
+    const invalid = await cli(workspace, ['apply-pack'], JSON.stringify({ profile: { name: 'X', geography_mode: 'planet' } }));
+    expect(invalid.exitCode).toBe(1); expect(invalid.json.error).toBeTruthy();
+    expect((await runScopeCli(['nonsense'], { workspaceDir: workspace })).exitCode).toBe(1);
+    expect((await runScopeCli(['--help'])).stdout).toContain('apply-pack');
+  });
+
+  test('the CLI runs a research step in-process when no server is running', async () => {
+    const { workspace, db } = setup();
+    db.close();
+    setOutput(research());
+    const run = await cli(workspace, ['mission', 'Find', 'cited', 'leads']);
+    expect(run.exitCode).toBe(0);
+    expect(run.json).toMatchObject({ playbook: 'customMission', status: 'completed', via: 'in_process' });
+    expect(readFileSync(process.env.FAKE_CLAUDE_PROMPT!, 'utf8')).toContain('Find cited leads');
+    const pursuits = await cli(workspace, ['pursuits']);
+    expect(pursuits.json.map((item: { name: string }) => item.name)).toContain('Example Works');
+    const dossier = await cli(workspace, ['dossier', 'example.com']);
+    expect(dossier.json.company.name).toBe('Example Works'); expect(dossier.json.claims.length).toBeGreaterThan(0);
+    expect((await cli(workspace, ['runs'])).json[0]).toMatchObject({ playbook: 'customMission', status: 'completed' });
+    expect((await runScopeCli(['briefing'], { workspaceDir: workspace })).stdout.length).toBeGreaterThan(0);
+    expect((await cli(workspace, ['deep-dive', 'No Such Industry'])).exitCode).toBe(1);
+  });
+
+  test('the MCP server lists its tools and serves the same operations over JSON-RPC', async () => {
+    setup();
+    const workspace = mkdtempSync(join(tmpdir(), 'scope-mcp-'));
+    const call = async (name: string, args: Record<string, unknown> = {}) => {
+      const response = await handleMcpRequest({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name, arguments: args } }, { workspaceDir: workspace });
+      const result = response!.result as { content: { type: string; text: string }[]; isError?: boolean };
+      return { isError: Boolean(result.isError), data: JSON.parse(result.content[0]!.text) };
+    };
+    expect(await handleMcpRequest({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } })).toMatchObject({ id: 1, result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'opportunity-scope' } } });
+    expect(await handleMcpRequest({ jsonrpc: '2.0', method: 'notifications/initialized' })).toBeNull();
+    const listed = await handleMcpRequest({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
+    expect((listed!.result as { tools: { name: string }[] }).tools.map(tool => tool.name)).toEqual(['scope_status', 'scope_configure_pack', 'scope_list_industries', 'scope_add_industry', 'scope_trigger_run', 'scope_get_runs', 'scope_list_pursuits', 'scope_get_dossier', 'scope_today_briefing']);
+    expect(MCP_TOOLS.every(tool => tool.inputSchema.type === 'object' && tool.description.length > 0)).toBe(true);
+    expect(await handleMcpRequest({ jsonrpc: '2.0', id: 3, method: 'resources/list' })).toMatchObject({ id: 3, error: { code: -32601 } });
+
+    expect((await call('scope_configure_pack', pack)).data).toMatchObject({ ok: true, initialized: true, profile: { geography_mode: 'states', target_states: ['NC', 'SC'] } });
+    expect((await call('scope_status')).data).toMatchObject({ initialized: true, operator_name: 'Sample Startup', geography_mode: 'states' });
+    expect((await call('scope_add_industry', { name: 'Dental Groups', naics_codes: ['621210'] })).data).toMatchObject({ slug: 'dental-groups' });
+    expect((await call('scope_list_industries')).data).toHaveLength(27);
+    expect((await call('scope_list_pursuits')).data).toEqual([]);
+    expect((await call('scope_today_briefing')).data.markdown).toEqual(expect.any(String));
+    const missing = await call('scope_get_dossier', { target: 'Nobody Inc' });
+    expect(missing.isError).toBe(true); expect(missing.data.error).toContain('Pursuit not found');
+    const blocked = await call('scope_trigger_run', { playbook: 'onboardingBootstrap' });
+    expect(blocked.isError).toBe(true); expect(blocked.data.error).toContain('Invalid playbook');
+    expect((await call('scope_unknown')).isError).toBe(true);
   });
 });

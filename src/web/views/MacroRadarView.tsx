@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { FormEvent, useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { IndustryResearch } from '../../shared/types';
-import { api, obj, rows, Row, str } from '../client';
+import { api, obj, post, rows, Row, str } from '../client';
 import GrowthHealthPlot from '../components/GrowthHealthPlot';
 import ScoreBadge from '../components/ScoreBadge';
 
@@ -103,7 +103,7 @@ function IndustryDetail({
       blocked: research.scanned ? '' : 'Complete the macro scan first.',
       description: research.deepDive && mapped
         ? `Deep dive complete · ${research.valueChainNodes} ${research.valueChainNodes === 1 ? 'role' : 'roles'} mapped`
-        : 'Map who captures profit and identify buyer segments.',
+        : 'Map companies serving this industry, companies serving those suppliers, and where profit pools sit.',
     },
     {
       playbook: 'localMarketHunt', title: 'Local opportunities',
@@ -268,9 +268,45 @@ export default function MacroRadarView({
   onResearch: (playbook: IndustryPlaybook, id: string) => Promise<void>;
   onChallenge: (industryId: string, industryName: string) => void;
 }) {
+  const client = useQueryClient();
   const [selected, setSelected] = useState('');
   const [sortBy, setSortBy] = useState<'score' | 'margin' | 'growth' | 'name'>('name');
   const [filter, setFilter] = useState('all');
+  const [customName, setCustomName] = useState('');
+  const [customNaics, setCustomNaics] = useState('');
+  const [customDesc, setCustomDesc] = useState('');
+  const [addingIndustry, setAddingIndustry] = useState(false);
+  const [customError, setCustomError] = useState('');
+
+  const addCustomIndustry = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!customName.trim() || addingIndustry) return;
+    setAddingIndustry(true);
+    setCustomError('');
+    try {
+      const naicsList = customNaics
+        .split(/[\s,;]+/)
+        .map(code => code.trim())
+        .filter(Boolean);
+      const created = obj(
+        await post('/industries', {
+          name: customName.trim(),
+          ...(customDesc.trim() ? { description: customDesc.trim() } : {}),
+          ...(naicsList.length > 0 ? { naics_codes: naicsList } : {}),
+          category_type: naicsList.length === 1 ? 'naics_sector' : 'custom_cross_naics',
+        }),
+      );
+      setCustomName('');
+      setCustomNaics('');
+      setCustomDesc('');
+      await client.invalidateQueries({ queryKey: ['industries'] });
+      if (created.id) setSelected(str(created.id));
+    } catch (e) {
+      setCustomError(e instanceof Error ? e.message : 'Could not add custom industry');
+    } finally {
+      setAddingIndustry(false);
+    }
+  };
   const selectedIndustry = industries.find(industry => industry.id === selected);
   const coverage = industries.map(researchFor).filter((research): research is IndustryResearch => Boolean(research));
   const coverageAvailable = coverage.length === industries.length;
@@ -380,6 +416,44 @@ export default function MacroRadarView({
             </h2>
           </div>
         </div>
+        <details className="dossier-section" style={{ marginTop: 10 }}>
+          <summary>+ Add custom industry</summary>
+          <form onSubmit={e => void addCustomIndustry(e)}>
+            <div className="inline-form">
+              <label style={{ flex: 2, minWidth: 200 }}>
+                Industry name
+                <input
+                  required
+                  value={customName}
+                  onChange={e => setCustomName(e.target.value)}
+                  placeholder="e.g. Specialty Trade Contractor Software or Cold-Chain Logistics"
+                />
+              </label>
+              <label style={{ flex: 1, minWidth: 160 }}>
+                NAICS codes
+                <input
+                  value={customNaics}
+                  onChange={e => setCustomNaics(e.target.value)}
+                  placeholder="Optional, e.g. 238210, 541511"
+                />
+              </label>
+            </div>
+            <label>
+              Description
+              <input
+                value={customDesc}
+                onChange={e => setCustomDesc(e.target.value)}
+                placeholder="Optional scope note — companies in this vertical, or vendors serving them"
+              />
+            </label>
+            {customError && <p className="error">{customError}</p>}
+            <div>
+              <button className="outline" disabled={addingIndustry}>
+                {addingIndustry ? 'Adding…' : 'Add industry'}
+              </button>
+            </div>
+          </form>
+        </details>
         <div className="industry-register-controls">
           <div className="segmented-filters" aria-label="Sort industries">
             {(

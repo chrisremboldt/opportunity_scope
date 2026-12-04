@@ -2,7 +2,7 @@
 
 **Engine Repository:** `opportunity_scope`  
 **Execution Model:** Single end-to-end build ("goal march") by an autonomous coding agent  
-**Runtime Mode:** Local-only application (`localhost`), pluggable **Workspace Directory** (`SCOPE_WORKSPACE_DIR`), local SQLite runtime database + Git-syncable JSONL/Markdown state, AI workloads executed autonomously via the local Claude Code CLI (`claude`).
+**Runtime Mode:** Local-only application (`localhost`), pluggable **Workspace Directory** (`SCOPE_WORKSPACE_DIR`), local SQLite runtime database + Git-syncable JSONL/Markdown state, AI workloads executed autonomously via a local Claude Code (`claude`) or OpenAI Codex (`codex`) CLI.
 
 ---
 
@@ -43,7 +43,7 @@ Do not substitute frameworks or introduce Docker, Postgres, Redis, ORMs with hea
 | **Runtime & Package Manager** | **Bun (`>= 1.3`) + TypeScript (`strict: true`)** | Single `package.json` at repo root. Automatically reads `.env`. |
 | **Database & Workspace Sync** | **`bun:sqlite` + Drizzle ORM + Deterministic JSONL/MD Sync** | Live SQLite at `<WORKSPACE_DIR>/db/opportunity_scope.sqlite` (`WAL` + `FTS5`) paired with git-diffable `<WORKSPACE_DIR>/state/*.jsonl` and readable `<WORKSPACE_DIR>/briefs/*.md`. |
 | **Backend API** | **Hono (`hono`) served via `Bun.serve`** | Port `4310` (configurable via `PORT`). REST JSON endpoints + Server-Sent Events (`/api/runs/stream`). |
-| **AI Execution Engine** | **Local Claude Code CLI (`claude`)** | Installed CLI (`~/.local/bin/claude`, overridable via `CLAUDE_BIN`). Uses `claude login` subscription auth or `ANTHROPIC_API_KEY`. |
+| **AI Execution Engine** | **Local Claude Code CLI (`claude`) or OpenAI Codex CLI (`codex`)** | `SCOPE_AGENT_PROVIDER=auto\|claude\|codex` picks the runner (`auto` prefers whichever is installed and signed in, Claude first). Binaries are overridable via `CLAUDE_BIN` / `CODEX_BIN`. Auth is `claude login` or `ANTHROPIC_API_KEY`, and `codex login` or `CODEX_API_KEY`. |
 | **Validation** | **Zod (`zod`) + JSON Schema generator** | Shared schemas validate API payloads, workspace pack JSON, and `--json-schema` structured output for `claude -p`. |
 | **Frontend** | **React 19 + Vite + Tailwind CSS v4 + TanStack Query + Lucide Icons** | Port `5173` in dev (proxying `/api` to `4310`); static bundle served by Hono in `bun start`. |
 | **Testing** | **`bun:test` + Playwright (1 smoke spec only)** | Strictly bounded 5-file test suite defined in Section 10. Do NOT build an evaluation gym. |
@@ -67,6 +67,7 @@ opportunity_scope/
 ├── drizzle.config.ts
 ├── docs/
 │   ├── SPEC.md                          # This specification
+│   ├── AGENT_SETUP.md                   # Coding-agent setup playbook and operator interview
 │   ├── ECONOMIC_FRAMEWORK.md            # Operator-agnostic economic & analytical principles
 │   └── BUILD_PROMPT.md                  # Goal-march build kickoff prompt
 ├── profiles/
@@ -90,8 +91,12 @@ opportunity_scope/
 │   │   ├── migrate.ts                   # Idempotent schema initializer
 │   │   ├── upsert.ts                    # Deduplicating upserts respecting operator_locked
 │   │   └── bootstrap.ts                 # Hydrates DB from workspace state/*.jsonl or seeds from pack/*.json
+│   ├── cli/
+│   │   └── scope.ts                     # `bun run scope`: status, apply-pack, industries, runs, pursuits, dossier, briefing
+│   ├── mcp/
+│   │   └── server.ts                    # Dependency-free stdio MCP server over the same operations (`.mcp.json`)
 │   ├── codex/
-│   │   ├── adapter.ts                   # Claude CLI binary resolver, auth probe, subprocess runner
+│   │   ├── adapter.ts                   # Claude/Codex CLI resolver, provider choice, auth probes, subprocess runner
 │   │   ├── runner.ts                    # Background job manager, concurrency=2, SSE emitter + post-run sync
 │   │   ├── promptContext.ts             # Builds dynamic <operator_context> & <geography_context> from DB/Pack
 │   │   ├── memory.ts                    # Builds positive/negative operator feedback prompt block
@@ -105,7 +110,7 @@ opportunity_scope/
 │   │       ├── noteCaptureEnrich.ts     # Parse messy firsthand note + background company enrich
 │   │       └── copilot.ts               # Interactive Q&A / thesis challenge (`claude -p --resume`)
 │   ├── ingest/
-│   │   └── censusCbp.ts                 # Public Census CBP fetcher (US vs. profile.cbsa_code MSA)
+│   │   └── censusCbp.ts                 # Public Census CBP fetcher (US vs. the profile's metro, chosen states, or US only)
 │   ├── server/
 │   │   ├── index.ts                     # Bun.serve entry point
 │   │   └── routes/                      # Hono route modules
@@ -138,7 +143,8 @@ opportunity_scope/
 │           └── EventsNetworkView.tsx    # Nav 4: Local Events Calendar, Orgs & Private Network
 └── tests/
     ├── fixtures/
-    │   └── fake-claude.sh
+    │   ├── fake-claude.sh
+    │   └── fake-codex.sh
     ├── scoring.test.ts
     ├── upsert-provenance.test.ts
     ├── claude-adapter.test.ts
@@ -183,6 +189,7 @@ All table and column names MUST be **location-agnostic and discipline-agnostic**
    - `is_initialized` (`0|1`, default `0` until loaded from `pack/profile.json` or completed via `OnboardingWizard`)
    - `name`, `headline`, `bio_summary`, `sales_background`, `domain_and_delivery_background`, `operator_thesis_md` (`TEXT`, nullable)
    - **Parameterized Geography:**
+     - `geography_mode` (`'local_tiers' | 'cities' | 'states' | 'us_national'`, default `'local_tiers'`), `target_states_json` (two-letter codes, used by `states`), `target_cities_json` (`"City, ST"` strings, used by `cities`). Home city, state and ZIP are required only in `local_tiers`.
      - `home_city` (`TEXT`), `home_state` (`TEXT`), `home_country` (`TEXT`, default `'US'`), `origin_zip` (`TEXT`), `home_region_label` (`TEXT` — e.g., `'Northern Nevada'`, `'Central Texas'`)
      - `cbsa_code` (`TEXT`, nullable — U.S. Census MSA CBSA code used by `censusCbp.ts`)
      - `tier1_label` (`TEXT`, default `'Immediate Metro'`), `tier1_radius_minutes` (`INTEGER`, default `45`), `tier1_cities_json` (`TEXT` — JSON string array)
@@ -191,7 +198,7 @@ All table and column names MUST be **location-agnostic and discipline-agnostic**
    - **Commercial & Capacity Parameters:**
      - `weekly_hours_available` (`REAL`), `max_concurrent_projects` (`INTEGER`, default `2`)
      - `target_first_revenue_days` (`INTEGER`, default `60`)
-     - Optional buyer screening preferences in `pack/profile.json` include `target_buyer_revenue_min_usd`, `target_buyer_revenue_max_usd`, `target_buyer_employee_max` (used when cited revenue is unavailable), and `prefer_owner_led_buyers`.
+     - Optional buyer screening preferences in `pack/profile.json` include `target_buyer_revenue_min_usd`, `target_buyer_revenue_max_usd`, `target_buyer_employee_min` / `target_buyer_employee_max` (used when cited revenue is unavailable), `prefer_owner_led_buyers`, and `allow_cold_outreach` (`0|1`, default `0`: when `1`, hunts may return buyers reachable only by outbound contact).
      - `min_engagement_usd` (`INTEGER`), `target_engagement_usd` (`INTEGER`)
      - `spendable_bd_budget_usd` (`REAL` — **explicit operator-controlled value, never auto-inflated by unpaid invoices**)
      - `auto_git_sync` (`0|1`, default `0` — if `1` and `<WORKSPACE_DIR>` has `.git`, auto-commits exported `pack/state/briefs` after runs)
@@ -240,7 +247,7 @@ All table and column names MUST be **location-agnostic and discipline-agnostic**
     - `growth_signals_json` (`TEXT`), `systems_or_ops_notes` (`TEXT`, nullable), `why_now_summary` (`TEXT`), `disconfirming_notes` (`TEXT`)
     - `operator_notes` (`TEXT`, nullable — sacred operator field), `operator_status` (`'target' | 'pinned' | 'active_pursuit' | 'dismissed'`), `dismissal_reason` (`TEXT`, nullable — **fed into adaptive negative memory**), `operator_locked` (`0|1`), `updated_at`
 12. **`people`**:
-    - `id`, `company_id` (`FK -> companies.id`, nullable), `full_name`, `role_title`, `role_category` (`'owner_founder' | 'exec_ops' | 'exec_finance' | 'department_lead' | 'connector_peer' | 'other'`), `is_local_market` (`0|1|null`), `purchasing_authority` (`'confirmed' | 'likely' | 'influencer_only' | 'unknown'`), `public_profile_url` (`TEXT`, nullable), `verified_at` (`TEXT`, nullable), `is_private_contact` (`0|1`, default `0`), `private_notes` (`TEXT`, nullable), `operator_locked` (`0|1`), `updated_at`
+    - `id`, `company_id` (`FK -> companies.id`, nullable), `full_name`, `role_title`, `role_category` (`'owner_founder' | 'exec_ops' | 'exec_finance' | 'exec_tech' | 'exec_commercial' | 'department_lead' | 'connector_peer' | 'other'`), `is_local_market` (`0|1|null`), `purchasing_authority` (`'confirmed' | 'likely' | 'influencer_only' | 'unknown'`), `public_profile_url` (`TEXT`, nullable), `verified_at` (`TEXT`, nullable), `is_private_contact` (`0|1`, default `0`), `private_notes` (`TEXT`, nullable), `operator_locked` (`0|1`), `updated_at`
 13. **`relationships`**:
     - `id`, `from_person_id` (`TEXT` — `'operator'` or `people.id`), `to_person_id` (`FK -> people.id`), `org_id` (`FK -> networking_orgs.id`, nullable), `relationship_strength` (`'direct_warm' | 'acquaintance' | 'shared_group' | 'second_degree'`), `path_status` (`'possible' | 'intro_planned' | 'intro_requested' | 'intro_made' | 'met_directly'`), `context_notes` (`TEXT`), `is_private` (`0|1`, default `1`), `created_by` (`'operator' | 'agent'`), `updated_at`
 14. **`networking_orgs`**:
@@ -286,6 +293,7 @@ For a dimension set $D$ where each dimension $i \in D$ has configured weight $w_
    - **Industry Macro Health & Opportunity:** `financial_health` (30%), `funded_demand_backlog` (25%), `value_chain_profit_pool` (20%), `realized_growth` (15%), `low_structural_risk` (10%).
    - **Buyer Segment Attractiveness:** `buyer_financial_health` (30%), `urgent_funded_problems` (25%), `decision_maker_access` (20%), `economic_growth` (15%), `operator_skill_advantage` (10%).
    - **Handshake Score (Company Pursuit Level):** `decision_maker_access` (30%), `local_geo_meeting_practicality` (20%), `relationship_or_event_path` (20%), `buyer_capacity_and_urgency` (20%), `operator_credibility_fit` (10%).
+     - When `geography_mode` is not `local_tiers` and the operator has not configured `company_handshake` weights, the defaults become `decision_maker_access` (35%), `buyer_capacity_and_urgency` (30%), `relationship_or_event_path` (15%), `operator_credibility_fit` (15%), `local_geo_meeting_practicality` (5%), so distance does not dominate a statewide or national search.
      - *Hard rules:* If `facility_role == 'branch_no_authority'`, cap `decision_maker_access <= 2`. If a company has no operator contact, no warm relationship edge, and no verified local association/event orbit, cap `relationship_or_event_path <= 2`. An executive named only in public research does not lift the cap.
    - **First Revenue Cash Contribution:** `net_contribution_if_paid = collected_or_expected_cash - direct_delivery_cost - acquisition_travel_cost`. Proposed/invoiced amounts never count as `cash_collected`, and `spendable_bd_budget_usd` only changes when edited directly by the operator.
 
@@ -309,7 +317,7 @@ For a dimension set $D$ where each dimension $i \in D$ has configured weight $w_
 
 **Zero operator or geographic details may be hardcoded in playbook strings.** Discovery and enrichment call `buildPromptContext(db)` to inject the blocks below. Macro scans receive geography and the selected industry names so the economic read stays independent of prior hypotheses.
 1. **`<operator_context>`:** Dynamically rendered from `operator_profile`, `operator_capabilities`, and `commercial_offerings`. The separate `<operator_hypotheses>` block contains the operator’s optional thesis for testing.
-2. **`<geography_context>`:** Dynamically rendered from `home_city`, `home_state`, `home_region_label`, `origin_zip`, `cbsa_code`, and `tier1` / `tier2` / `tier3` submarket lists and drive-time thresholds.
+2. **`<geography_context>`:** Dynamically rendered from `geography_mode`, `target_states_json`, `target_cities_json`, `home_city`, `home_state`, `home_region_label`, `origin_zip`, `cbsa_code`, and `tier1` / `tier2` / `tier3` submarket lists and drive-time thresholds.
 3. **`<adaptive_memory>` (`src/codex/memory.ts`):** Dynamically rendered from `pinned`/`active_pursuit` companies, `customer_confirmed`/`signed` opportunities, and `dismissed`/`rejected` items with reasons.
 
 ### 6.3 Claude Code CLI Execution (`src/codex/adapter.ts`)
@@ -327,7 +335,8 @@ For a dimension set $D$ where each dimension $i \in D$ has configured weight $w_
     --no-session-persistence
    ```
    *(Pipe prompt via `stdin`, close `stdin`. The final `result` event carries `structured_output`; it is also written to `<workspaceDir>/runs/<run_id>.output.json`.)*
-3. Stream JSONL progress over SSE (`/api/runs/stream`), validate output with Zod, upsert directly into SQLite inside `db.transaction(...)`, recompute scores, and run `exportWorkspaceState(db, workspaceDir)`.
+3. With `SCOPE_AGENT_PROVIDER=codex` (or `auto` resolving to Codex), the same request runs as `codex exec -c web_search="live" --json --output-schema <schemaPath> -o <outputPath> --sandbox read-only --skip-git-repo-check --ephemeral -` with the prompt on `stdin`. The schema is tightened for Codex (every object closes `additionalProperties` and requires all of its properties), `thread.started` supplies the session id, and copilot threads continue with `codex exec resume <thread_id>`, starting fresh if the thread cannot be resumed.
+4. Stream JSONL progress over SSE (`/api/runs/stream`), validate output with Zod, upsert directly into SQLite inside `db.transaction(...)`, recompute scores, and run `exportWorkspaceState(db, workspaceDir)`.
 
 ### 6.4 Required Autonomous Playbooks (`src/codex/playbooks/`)
 
@@ -335,11 +344,11 @@ For a dimension set $D$ where each dimension $i \in D$ has configured weight $w_
    - Input: `{ name, home_city, home_state, origin_zip, raw_background_and_goals, min_engagement_usd, target_engagement_usd, spendable_bd_budget_usd }`.
    - Uses Claude web search to resolve the user's U.S. Census MSA `cbsa_code`, map realistic Tier 1 (`<=45m`), Tier 2 (`<=90m`), and Tier 3 (`<=4h`) surrounding cities, extract structured `capabilities` and `offerings` tailored to *their* exact profession (engineering, consulting, design, healthcare, finance, trades, etc.), identify 6–8 real high-buyer-density chambers/associations in their metro, write `pack/*.json`, initialize SQLite, and mark `is_initialized = 1`.
 2. **`macroScan` ("Scan / Refresh Macro Industries"):**
-   - Runs `censusCbp.ts` comparing U.S. national establishments/payroll against `profile.cbsa_code` MSA + Claude live search for BLS projections, sector operating margins, funded backlogs, and structural risks.
+   - Runs `censusCbp.ts` comparing U.S. national establishments/payroll against the profile's scope (`profile.cbsa_code` MSA in `local_tiers`, the summed `target_states` in `states`, the states of the target cities in `cities` when no CBSA is set, national counts only in `us_national`) + live search for BLS projections, sector operating margins, funded backlogs, and structural risks.
 3. **`industryDeepDive` ("Map Value Chain & Profit Pools"):**
    - Maps upstream/downstream `value_chain_nodes`, profit pools, bottlenecks, mandatory **Adversarial Counter-Thesis**, and 2–4 `buyer_segments` matched against `<operator_context>`.
 4. **`localMarketHunt` ("Hunt Local Buyers & Signals"):**
-   - Hunts 5–12 real companies in `<geography_context>` Tiers 1–2 (and optionally Tier 3), classifies `facility_role` (HQ vs. branch without authority), captures expansion/hiring/M&A signals, identifies verifiable local decision-makers (`people`), and creates tailored `opportunities` + `Handshake` assessments.
+   - Hunts up to ten real companies in the scope set by `geography_mode` (Tiers 1–3 in `local_tiers`; the target cities and their metros, the target states, or the whole US otherwise, using `geographic_tier` 4 beyond drive range). An industry-scoped hunt that returns a company outside that scope is rejected. It classifies `facility_role` (HQ vs. branch without authority), captures expansion/hiring/M&A signals, identifies verifiable local decision-makers (`people`), and creates tailored `opportunities` + `Handshake` assessments.
 5. **`eventScout` ("Scout Local Associations & Upcoming Events"):**
    - Discovers upcoming (`start_at >= today`) chambers, trade chapters, and industry events in `<geography_context>`, scores `buyer_density_score` vs. `vendor_noise_level`, and generates **Event Prep Briefs**.
 6. **`customMission` ("Freeform Research Dispatch -> SQLite"):**
@@ -356,7 +365,7 @@ For a dimension set $D$ where each dimension $i \in D$ has configured weight $w_
 - `GET /api/workspace/status` | `POST /api/workspace/onboard` | `GET /api/profile` | `PUT /api/profile` | `POST /api/workspace/git-sync` | `POST /api/backups/export` | `POST /api/backups/restore`
 - `POST /api/omnibar/dispatch` (`{ text, mode?: 'auto' | 'mission' | 'note' }`)
 - `GET /api/briefing/today`
-- `GET /api/industries` | `GET /api/industries/:id` | `PATCH /api/industries/:id` | `POST /api/industries/ingest-census`
+- `GET /api/industries` | `POST /api/industries` | `GET /api/industries/:id` | `PATCH /api/industries/:id` | `POST /api/industries/ingest-census`
 - `GET /api/pursuits` | `POST /api/pursuits` | `GET /api/pursuits/:companyId/dossier` | `PATCH /api/pursuits/:companyId`
 - `GET /api/events-network` | `POST /api/people` | `PATCH /api/people/:id` | `POST /api/relationships` | `POST /api/events` | `PATCH /api/events/:id`
 - `GET /api/ledger` | `POST /api/opportunities` | `PATCH /api/opportunities/:id` | `POST /api/meetings` | `POST /api/financial-events`
@@ -388,7 +397,7 @@ For a dimension set $D$ where each dimension $i \in D$ has configured weight $w_
    - **Test 2 (`tests/upsert-provenance.test.ts`):** Verifies company deduplication, `operator_locked = 1` protection, `buildAdaptiveMemoryPromptBlock(db)`, **parameterized pack loading (testing two completely different operator packs—e.g. a Reno engineer pack and an Austin healthcare/ops consultant pack—verifying `buildPromptContext` adapts with zero hardcoded strings)**, and `state/*.jsonl` export + fresh-SQLite hydration round-trip.
 2. **Milestone 2 — Claude Code CLI Adapter, Parameterized Playbooks & Census Ingest:**
    - Implement `src/codex/adapter.ts`, `src/codex/runner.ts`, all 8 playbooks in `src/codex/playbooks/`, and `src/ingest/censusCbp.ts` (using `profile.cbsa_code`).
-   - **Test 3 (`tests/claude-adapter.test.ts`):** Uses `tests/fixtures/fake-claude.sh` to verify `-p --output-format stream-json --json-schema ... --permission-mode dontAsk` flags, dynamic `<operator_context>` + `<geography_context>` + `<adaptive_memory>` injection, SSE streaming, direct SQLite writes + `state/*.jsonl` & `briefs/TODAY.md` export for `onboardingBootstrap`, `localMarketHunt`, `customMission`, and `noteCaptureEnrich`, plus non-destructive local `claude --version` check.
+   - **Test 3 (`tests/claude-adapter.test.ts`):** Uses `tests/fixtures/fake-claude.sh` to verify `-p --output-format stream-json --json-schema ... --permission-mode dontAsk` flags, dynamic `<operator_context>` + `<geography_context>` + `<adaptive_memory>` injection, SSE streaming, direct SQLite writes + `state/*.jsonl` & `briefs/TODAY.md` export for `onboardingBootstrap`, `localMarketHunt`, `customMission`, and `noteCaptureEnrich`, plus non-destructive local `claude --version` check. The same file uses `tests/fixtures/fake-codex.sh` to verify the Codex flags, strict schema, provider selection and resume fallback; state, city and nationwide hunt scoping and Census scopes; and the `bun run scope` CLI and MCP server against temporary workspaces.
 3. **Milestone 3 — Hono REST + SSE Server & Workspace Git Sync:**
    - Implement `src/server/*`.
    - **Test 4 (`tests/api-workflow.test.ts`):** Verifies workspace pack boot, Omnibar note vs. mission routing, private warm contact `'possible'` status preservation, single-round-trip `GET /api/pursuits/:companyId/dossier`, upcoming vs. past event filtering, cash ledger math, and `POST /api/workspace/git-sync` committing `pack/state/briefs` cleanly inside a temporary git-initialized workspace directory.

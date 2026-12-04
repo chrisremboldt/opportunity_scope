@@ -1,16 +1,32 @@
 ---
-description: Core architecture, parameterized workspace design, and testing guardrails for Opportunity Scope
+description: Operator onboarding interview playbook, 3-step lead-gen workflow, and engine guardrails for Opportunity Scope
 globs:
 alwaysApply: true
 ---
 
 # Opportunity Scope — Always-Applied Agent Rules
 
-Read `AGENTS.md`, `docs/SPEC.md`, and `docs/ECONOMIC_FRAMEWORK.md` before planning or writing code.
+## 1. Operator Setup, Onboarding Interview & Lead-Gen Operations (READ FIRST)
 
-1. **Operator- & Location-Agnostic Engine:** Never hardcode personal bio, software-only enums, or city/state names in `src/`. Load all operator capabilities, offerings, geography (`home_city`, `cbsa_code`, Tier 1–3 cities), and thesis context dynamically from `SCOPE_WORKSPACE_DIR`.
-2. **Workspace State & Git Sync:** Store SQLite at `<WORKSPACE_DIR>/db/opportunity_scope.sqlite` and auto-export sorted `<WORKSPACE_DIR>/state/*.jsonl` + `<WORKSPACE_DIR>/briefs/*.md` so private workspace repos stay synced and portable across machines.
-3. **Zero Approval Queues & Sacred Locks:** Commit validated Claude outputs directly to SQLite; never overwrite `operator_locked = 1` fields or private notes.
+When the user asks to **set up, install, configure, onboard, or run Opportunity Scope** for their startup or business—or asks to research industries, value chains, or reachable B2B buyers:
+
+1. **Read and follow `docs/AGENT_SETUP.md` immediately.**
+2. **Conduct the Operator Discovery Interview before generating `workspace/pack/*`:** Never silently invent products, pricing, buyer size bands, industries, or geography. Interview the operator across Part 1 (name/company, offerings & deal sizes, buyer employee/revenue bounds, owner-led preference, decision-maker titles) and Part 2 (starting industries & "who serves whom" layer, `geography_mode` [`states`, `cities`, `us_national`, or `local_tiers`], and `allow_cold_outreach`).
+3. **Apply pack, launch locally & wire tools:** Configure `.env` (`SCOPE_AGENT_PROVIDER`, optional `SCOPE_WORKSPACE_DIR`, and free `CENSUS_API_KEY` from `https://api.census.gov/data/key_signup.html`), pipe the pack into `bun run scope apply-pack` (or MCP `scope_configure_pack`), launch Opportunity Scope locally (`bun dev` or `bun run build && bun start`), verify `http://127.0.0.1:4310/api/runs/health`, and use `.mcp.json` (`scope_*` tools) or `bun run scope <cmd>`.
+4. **Run the 3-Step Lead-Generation Funnel in sequence:**
+   - **Step 1 (`macroScan`):** Census CBP density + realized growth, operating margins, and funded customer backlogs.
+   - **Step 2 (`industryDeepDive`):** Map companies serving thriving industries—and companies serving *those* companies—to isolate urgent profit pools.
+   - **Step 3 (`localMarketHunt`):** Find reachable accounts & budget-holding decision-makers across chosen cities, states, local tiers, or the entire US.
+
+---
+
+## 2. When Modifying Engine Code (`src/` or `tests/`)
+
+Read `AGENTS.md`, `docs/SPEC.md`, and `docs/ECONOMIC_FRAMEWORK.md` before planning or editing engine code.
+
+1. **Operator- & Location-Agnostic Engine:** Never hardcode personal bio, software-only enums, or city/state names in `src/`. Load all operator capabilities, offerings, geography (`geography_mode`, `target_states`, `target_cities`, `home_city`, `cbsa_code`, Tier 1–3 cities), and thesis context dynamically from `SCOPE_WORKSPACE_DIR`.
+2. **Workspace State & Git Sync:** Store SQLite at `<WORKSPACE_DIR>/db/opportunity_scope.sqlite` and auto-export sorted `<WORKSPACE_DIR>/state/*.jsonl` + `<WORKSPACE_DIR>/briefs/*.md` so private workspace repos stay synced and portable.
+3. **Zero Approval Queues & Sacred Locks:** Commit validated agent outputs directly to SQLite; never overwrite `operator_locked = 1` fields or private notes.
 4. **Epistemic Rigor:** Keep realized vs. forecast metrics separate; keep unknown private financials `null` (reducing `coverage`, never substituting `0` or `3`); cap `decision_maker_access <= 2` on `branch_no_authority` sites.
-5. **Claude Code CLI Flags:** Use `claude -p --output-format stream-json --verbose --json-schema <schema> --effort <level> --tools WebSearch,WebFetch,Read,Glob,Grep --permission-mode dontAsk --strict-mcp-config --setting-sources '' --disable-slash-commands --no-session-persistence` with the prompt on stdin.
-6. **Strict 5-File Test Cap:** Build only the 5 deterministic test files in `docs/SPEC.md` Section 9—never an LLM evaluation gym.
+5. **Multi-Agent CLI Adapter:** Support headless structured JSON schema execution via Claude Code (`claude -p --output-format stream-json --verbose --json-schema <schema> ...`) and OpenAI Codex CLI (`codex exec --output-schema ...`).
+6. **Strict 5-File Test Cap:** Maintain only the 5 deterministic test files in `docs/SPEC.md` Section 9—never add extra `.test.ts` files or an LLM evaluation gym.

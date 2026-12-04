@@ -1,6 +1,6 @@
 import type { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
-import { claudeHealth } from '../../codex/adapter';
+import { agentHealth } from '../../codex/adapter';
 import { copilotInputSchema, onboardingInputSchema, runInputSchema } from '../../shared/schemas';
 import type { RouteContext } from './context';
 
@@ -27,7 +27,7 @@ export function registerRunRoutes(app: Hono, ctx: RouteContext) {
     });
   });
 
-  app.get('/api/runs/health', async c => c.json(await claudeHealth()));
+  app.get('/api/runs/health', async c => c.json(await agentHealth()));
 
   app.post('/api/runs/trigger', async c => {
     const data = runInputSchema.parse(await body(c));

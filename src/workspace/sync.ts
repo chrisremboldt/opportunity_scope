@@ -31,7 +31,7 @@ function packRow(row: Row, retainId = false): Row {
   for (const [k, v] of Object.entries(row)) {
     if ((!retainId && k === 'id') || ['is_initialized', 'updated_at', 'operator_locked', 'operator_locked_fields_json', 'operator_thesis_md', 'created_by', 'run_id', 'created_at'].includes(k)) continue;
     const key = k.endsWith('_json') ? k.slice(0, -5) : k;
-    out[key] = k.endsWith('_json') ? parseJson(v) : ['auto_git_sync', 'prefer_owner_led_buyers', 'solo_deliverable'].includes(k) ? Boolean(v) : v;
+    out[key] = k.endsWith('_json') ? parseJson(v) : ['auto_git_sync', 'prefer_owner_led_buyers', 'allow_cold_outreach', 'solo_deliverable'].includes(k) ? Boolean(v) : v;
   }
   return out;
 }
@@ -221,7 +221,7 @@ export async function gitSync(workspaceDir: string, summary = 'workspace update'
   const status = gitWorkspaceStatus(workspaceDir);
   if (!status.isGitRepo) throw new Error('Workspace is not a Git repository');
   const run = (args: string[]) => execFileSync('git', args, { cwd: workspaceDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  const paths = ['pack', 'state', 'briefs', 'excerpts'].filter(p => existsSync(join(workspaceDir, p)));
+  const paths = ['.gitignore', 'pack', 'state', 'briefs', 'excerpts'].filter(p => existsSync(join(workspaceDir, p)));
   if (paths.length) run(['add', '--', ...paths]);
   // A workspace may contain unrelated pre-staged work. Scope both the check and commit.
   let committed = false;

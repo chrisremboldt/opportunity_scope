@@ -72,6 +72,24 @@ const weightInput = z.union([
   }, 'Invalid scoring weights'),
 ]);
 
+const geographyMode = z.enum(['local_tiers', 'cities', 'states', 'us_national']);
+const stateCode = z
+  .string()
+  .trim()
+  .regex(/^[a-z]{2}$/i, 'Use a two-letter US state code (e.g. NC)')
+  .transform(v => v.toUpperCase());
+const stateArray = z.array(stateCode).max(60);
+const stateJsonArray = z.union([
+  stateArray,
+  z.string().refine(v => {
+    try {
+      return stateArray.safeParse(JSON.parse(v)).success;
+    } catch {
+      return false;
+    }
+  }, 'Expected a JSON array of two-letter US state codes'),
+]);
+
 const profile = z
   .object({
     name: requiredText.optional(),
@@ -80,6 +98,11 @@ const profile = z
     sales_background: optionalText,
     domain_and_delivery_background: optionalText,
     operator_thesis_md: optionalText,
+    geography_mode: geographyMode.optional(),
+    target_states: stateJsonArray.optional(),
+    target_states_json: stateJsonArray.optional(),
+    target_cities: jsonArray.optional(),
+    target_cities_json: jsonArray.optional(),
     home_city: optionalText,
     home_state: optionalText,
     home_country: optionalText,
@@ -106,8 +129,10 @@ const profile = z
     target_engagement_usd: optionalAmount,
     target_buyer_revenue_min_usd: optionalAmount,
     target_buyer_revenue_max_usd: optionalAmount,
+    target_buyer_employee_min: integer.nullable().optional(),
     target_buyer_employee_max: integer.nullable().optional(),
     prefer_owner_led_buyers: flag.optional(),
+    allow_cold_outreach: flag.optional(),
     spendable_bd_budget_usd: amount.optional(),
     auto_git_sync: flag.optional(),
     scoring_weights: weightInput.optional(),
@@ -205,7 +230,7 @@ const person = z
     full_name: requiredText,
     company_id: optionalId,
     role_title: optionalText,
-    role_category: z.enum(['owner_founder', 'exec_ops', 'exec_finance', 'department_lead', 'connector_peer', 'other']).optional(),
+    role_category: z.enum(['owner_founder', 'exec_ops', 'exec_finance', 'exec_tech', 'exec_commercial', 'department_lead', 'connector_peer', 'other']).optional(),
     is_local_market: flag.nullable().optional(),
     purchasing_authority: z.enum(['confirmed', 'likely', 'influencer_only', 'unknown']).optional(),
     public_profile_url: optionalUrl,
@@ -357,19 +382,41 @@ export const dispatchSchema = z.object({ text: requiredText, mode: z.enum(['auto
 export const onboardingInputSchema = z
   .object({
     name: requiredText,
-    home_city: requiredText,
+    geography_mode: geographyMode.optional(),
+    target_states: stateArray.optional(),
+    target_cities: stringArray.optional(),
+    home_city: optionalText,
     home_state: z
-      .string()
-      .trim()
-      .regex(/^[a-z]{2}$/i)
-      .transform(v => v.toUpperCase()),
-    origin_zip: z.string().regex(/^\d{5}(?:-\d{4})?$/),
+      .union([stateCode, z.literal('')])
+      .nullable()
+      .optional()
+      .transform(v => (v ? v : null)),
+    origin_zip: z
+      .union([z.string().regex(/^\d{5}(?:-\d{4})?$/, 'Use a 5-digit US ZIP code'), z.literal('')])
+      .nullable()
+      .optional()
+      .transform(v => (v ? v : null)),
     raw_background_and_goals: requiredText,
     min_engagement_usd: optionalAmount,
     target_engagement_usd: optionalAmount,
+    target_buyer_employee_min: integer.nullable().optional(),
+    target_buyer_employee_max: integer.nullable().optional(),
+    allow_cold_outreach: flag.optional(),
     spendable_bd_budget_usd: amount,
   })
-  .strict();
+  .strict()
+  .superRefine((data, ctx) => {
+    const mode = data.geography_mode ?? 'local_tiers';
+    if (mode === 'local_tiers') {
+      if (!data.home_city?.trim()) ctx.addIssue({ code: 'custom', path: ['home_city'], message: 'Home city is required for local tier mode' });
+      if (!data.home_state) ctx.addIssue({ code: 'custom', path: ['home_state'], message: 'Two-letter state code is required for local tier mode' });
+      if (!data.origin_zip) ctx.addIssue({ code: 'custom', path: ['origin_zip'], message: 'ZIP code is required for local tier mode' });
+    } else if (mode === 'states' && (!data.target_states || data.target_states.length === 0)) {
+      ctx.addIssue({ code: 'custom', path: ['target_states'], message: 'Select at least one two-letter state code' });
+    } else if (mode === 'cities' && (!data.target_cities || data.target_cities.filter(c => c.trim()).length === 0)) {
+      ctx.addIssue({ code: 'custom', path: ['target_cities'], message: 'Enter at least one target city' });
+    }
+  });
 
 export const gitSyncInputSchema = z
   .object({
@@ -384,7 +431,13 @@ export const gitSyncInputSchema = z
   })
   .strict();
 
-export const censusInputSchema = z.object({ naics: z.string().regex(/^\d{2,6}$/), industry_id: identifier.optional() }).strict();
+export const censusInputSchema = z.object({
+  naics: z.string().regex(/^\d{2,6}$/),
+  industry_id: identifier.optional(),
+  cbsa: z.string().regex(/^\d{5}$/).optional(),
+  states: stateArray.optional(),
+  scope: geographyMode.optional(),
+}).strict();
 
 export const runInputSchema = z
   .object({

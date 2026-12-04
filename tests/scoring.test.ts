@@ -1,7 +1,16 @@
 import { describe, expect, test } from 'bun:test';
 import { openDatabase } from '../src/db/client';
 import { upsertRecord } from '../src/db/upsert';
-import { cashLedger, companyMarketAssessmentsSql, companyRankSql, recomputeAssessments, scoreDimensions, scoreHandshake } from '../src/shared/scoring';
+import {
+  cashLedger,
+  companyMarketAssessmentsSql,
+  companyRankSql,
+  defaultWeights,
+  nonLocalHandshakeWeights,
+  recomputeAssessments,
+  scoreDimensions,
+  scoreHandshake,
+} from '../src/shared/scoring';
 describe('economic scoring',()=>{
   test('weights, unknowns and coverage retain their meaning',()=>{
     expect(scoreDimensions({a:5,b:3,c:null},{a:.3,b:.2,c:.5})).toEqual({score:84,coverage:.5,missing_dimensions:['c'],effective_rank_score:63});
@@ -86,5 +95,142 @@ test("a publicly named executive does not lift the cold-route cap; the operator'
   expect(counted()).toBe(2);
   upsertRecord(db, 'people', { id: 'lead', is_private_contact: 1 }, 'operator');
   expect(counted()).toBe(5);
+  db.close();
+});
+
+test('enforces target_buyer_employee_min and target_buyer_employee_max band when revenue is unknown', () => {
+  const db = openDatabase(':memory:');
+  const now = new Date().toISOString();
+  upsertRecord(
+    db,
+    'operator_profile',
+    { id: 'default', target_buyer_employee_min: 20, target_buyer_employee_max: 250 },
+    'operator',
+  );
+  upsertRecord(db, 'sources', {
+    id: 'src',
+    url: 'https://example.test/team',
+    excerpt_path: 'excerpts/team.txt',
+    retrieved_at: now,
+  });
+
+  for (const [id, headcount] of [['small', 8], ['fit', 75], ['large', 900]] as const) {
+    upsertRecord(db, 'companies', { id, name: id });
+    upsertRecord(db, 'claims', {
+      id: `emp-${id}`,
+      source_id: 'src',
+      claim_type: 'company_disclosure',
+      status: 'current',
+      metric_name: 'employee_count',
+      metric_value: headcount,
+    });
+    upsertRecord(db, 'evidence_links', {
+      id: `ev-${id}`,
+      claim_id: `emp-${id}`,
+      subject_type: 'company',
+      subject_id: id,
+      assessment_dimensions: ['buyer_capacity_and_urgency'],
+    });
+    upsertRecord(
+      db,
+      'assessments',
+      {
+        id: `a-${id}`,
+        subject_type: 'company_handshake',
+        subject_id: id,
+        dimensions: { buyer_capacity_and_urgency: 5 },
+      },
+      'operator',
+    );
+  }
+
+  recomputeAssessments(db);
+  const readScore = (id: string) =>
+    db.query('SELECT score_0_to_100, effective_dimensions_json FROM assessments WHERE id=?').get(`a-${id}`) as {
+      score_0_to_100: number;
+      effective_dimensions_json: string;
+    };
+
+  expect(JSON.parse(readScore('small').effective_dimensions_json).buyer_capacity_and_urgency).toBe(2);
+  expect(readScore('small').score_0_to_100).toBe(40);
+  expect(JSON.parse(readScore('fit').effective_dimensions_json).buyer_capacity_and_urgency).toBe(5);
+  expect(readScore('fit').score_0_to_100).toBe(100);
+  expect(JSON.parse(readScore('large').effective_dimensions_json).buyer_capacity_and_urgency).toBe(2);
+  expect(readScore('large').score_0_to_100).toBe(40);
+  db.close();
+});
+
+test('non-local geography_mode uses nonLocalHandshakeWeights unless custom company_handshake weights are configured', () => {
+  expect(Object.keys(nonLocalHandshakeWeights).sort()).toEqual(Object.keys(defaultWeights.company_handshake).sort());
+  expect(Object.values(nonLocalHandshakeWeights).reduce((sum, w) => sum + w, 0)).toBeCloseTo(1, 10);
+
+  const db = openDatabase(':memory:');
+  const now = new Date().toISOString();
+  upsertRecord(db, 'operator_profile', { id: 'default', geography_mode: 'local_tiers' }, 'operator');
+  upsertRecord(db, 'companies', { id: 'firm', name: 'Firm' });
+  upsertRecord(db, 'people', { id: 'contact', company_id: 'firm', full_name: 'Alex Exec', role_title: 'CTO', is_private_contact: 1 }, 'operator');
+  upsertRecord(db, 'sources', { id: 'src', url: 'https://example.test/firm', excerpt_path: 'excerpts/firm.txt', retrieved_at: now });
+  upsertRecord(db, 'claims', { id: 'c1', source_id: 'src', claim_type: 'company_disclosure', status: 'current' });
+  upsertRecord(db, 'evidence_links', {
+    id: 'e1',
+    claim_id: 'c1',
+    subject_type: 'company',
+    subject_id: 'firm',
+    assessment_dimensions: [
+      'decision_maker_access',
+      'local_geo_meeting_practicality',
+      'relationship_or_event_path',
+      'buyer_capacity_and_urgency',
+      'operator_credibility_fit',
+    ],
+  });
+  upsertRecord(
+    db,
+    'assessments',
+    {
+      id: 'handshake',
+      subject_type: 'company_handshake',
+      subject_id: 'firm',
+      dimensions: {
+        decision_maker_access: 5,
+        local_geo_meeting_practicality: 1,
+        relationship_or_event_path: 4,
+        buyer_capacity_and_urgency: 5,
+        operator_credibility_fit: 5,
+      },
+    },
+    'operator',
+  );
+
+  const currentScore = () => {
+    recomputeAssessments(db);
+    return (db.query("SELECT score_0_to_100 FROM assessments WHERE id='handshake'").get() as { score_0_to_100: number }).score_0_to_100;
+  };
+
+  expect(currentScore()).toBe(80);
+  upsertRecord(db, 'operator_profile', { id: 'default', geography_mode: 'states' }, 'operator');
+  expect(currentScore()).toBe(93);
+  upsertRecord(db, 'operator_profile', { id: 'default', geography_mode: 'us_national' }, 'operator');
+  expect(currentScore()).toBe(93);
+
+  upsertRecord(
+    db,
+    'operator_profile',
+    {
+      id: 'default',
+      geography_mode: 'us_national',
+      scoring_weights: {
+        company_handshake: {
+          decision_maker_access: 0.1,
+          local_geo_meeting_practicality: 0.6,
+          relationship_or_event_path: 0.1,
+          buyer_capacity_and_urgency: 0.1,
+          operator_credibility_fit: 0.1,
+        },
+      },
+    },
+    'operator',
+  );
+  expect(currentScore()).toBe(50);
   db.close();
 });

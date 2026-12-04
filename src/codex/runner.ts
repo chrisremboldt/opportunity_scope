@@ -12,7 +12,7 @@ import { buildPromptContext, type PromptFocus } from './promptContext';
 import { executeClaudeWithMeta } from './adapter';
 import { enrichFieldNote, firsthandQuote, mentions, mentionsRole } from './fieldNote';
 import { workspaceDate } from '../shared/dates';
-import type { IndustryResearch, IndustryResearchPlaybook } from '../shared/types';
+import type { GeographyMode, IndustryResearch, IndustryResearchPlaybook } from '../shared/types';
 import {
   buildPlaybookPrompt,
   onboardingSchema,
@@ -117,7 +117,21 @@ function writeOnboarding(db: Database, workspaceDir: string, result: Onboarding,
     is_initialized: 1,
     run_id: runId,
   };
-  for (const field of ['name', 'home_city', 'home_state', 'origin_zip', 'min_engagement_usd', 'target_engagement_usd', 'spendable_bd_budget_usd']) {
+  for (const field of [
+    'name',
+    'geography_mode',
+    'target_states',
+    'target_cities',
+    'home_city',
+    'home_state',
+    'origin_zip',
+    'min_engagement_usd',
+    'target_engagement_usd',
+    'target_buyer_employee_min',
+    'target_buyer_employee_max',
+    'allow_cold_outreach',
+    'spendable_bd_budget_usd',
+  ]) {
     if (supplied[field] !== undefined) profile[field] = supplied[field];
   }
   upsertRecord(db, 'operator_profile', profile, 'operator');
@@ -131,7 +145,87 @@ function writeOnboarding(db: Database, workspaceDir: string, result: Onboarding,
   return 1 + result.capabilities.length + result.offerings.length + result.local_orgs.length + result.sources.length;
 }
 
-function validateScopedResearch(result: Research, target: IndustryTarget, playbook: PlaybookName) {
+type ActiveGeographyScope = {
+  mode: GeographyMode;
+  targetStates: Set<string>;
+  targetCities: string[];
+};
+
+function parseProfileStrings(raw: unknown): string[] {
+  if (Array.isArray(raw)) return raw.filter((v): v is string => typeof v === 'string').map(v => v.trim()).filter(Boolean);
+  if (typeof raw !== 'string' || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string').map(v => v.trim()).filter(Boolean) : [];
+  } catch {
+    return [];
+  }
+}
+
+function readActiveGeography(db: Database): ActiveGeographyScope {
+  const row = db
+    .query("SELECT geography_mode, target_states_json, target_cities_json FROM operator_profile WHERE id='default'")
+    .get() as { geography_mode: string | null; target_states_json: string | null; target_cities_json: string | null } | null;
+  const rawMode = row?.geography_mode?.trim();
+  const mode: GeographyMode = rawMode === 'cities' || rawMode === 'states' || rawMode === 'us_national' ? rawMode : 'local_tiers';
+  return {
+    mode,
+    targetStates: new Set(parseProfileStrings(row?.target_states_json).map(s => s.toUpperCase())),
+    targetCities: parseProfileStrings(row?.target_cities_json),
+  };
+}
+
+function matchesTargetCities(
+  company: { city: string | null; state: string | null; geographic_tier: number | null },
+  targetCities: string[],
+): boolean {
+  if ([1, 2, 3].includes(company.geographic_tier ?? 0)) return true;
+  if (!targetCities.length || !company.city?.trim()) return true;
+  const compCity = company.city.trim().toLowerCase();
+  const compState = company.state?.trim().toLowerCase() ?? '';
+  const compFull = compState ? `${compCity}, ${compState}` : compCity;
+  // A target city stands for its metro: a suburb in the same state must not fail the whole hunt.
+  const targetStates = targetCities.map(raw => raw.match(/,\s*([a-z]{2})\s*$/i)?.[1]?.toLowerCase()).filter(Boolean);
+  if (compState && targetStates.includes(compState)) return true;
+  return targetCities.some(raw => {
+    const targetFull = raw.trim().toLowerCase();
+    const targetCity = raw.split(',')[0]!.trim().toLowerCase();
+    if (!targetFull) return false;
+    return (
+      compFull.includes(targetFull) ||
+      targetFull.includes(compFull) ||
+      (targetCity.length > 0 && (compCity.includes(targetCity) || targetCity.includes(compCity)))
+    );
+  });
+}
+
+function validateCompanyGeography(
+  company: { name: string; city: string | null; state: string | null; geographic_tier: number | null },
+  scope: ActiveGeographyScope,
+): string | null {
+  const tier = company.geographic_tier;
+  if (scope.mode === 'local_tiers') {
+    return [1, 2, 3].includes(tier ?? 0) ? null : 'The local hunt returned a company outside the selected industry or region.';
+  }
+  if (tier != null && ![1, 2, 3, 4].includes(tier)) {
+    return 'The hunt returned a company with an invalid geographic tier.';
+  }
+  if (scope.mode === 'cities') {
+    return matchesTargetCities(company, scope.targetCities)
+      ? null
+      : `The hunt returned ${company.name} outside the configured target cities.`;
+  }
+  if (scope.mode === 'states') {
+    const state = company.state?.trim().toUpperCase();
+    if (scope.targetStates.size > 0 && state && !scope.targetStates.has(state)) {
+      return `The hunt returned ${company.name} (${state}) outside the selected target states (${[...scope.targetStates].join(', ')}).`;
+    }
+    return null;
+  }
+  return null;
+}
+
+function validateScopedResearch(result: Research, target: IndustryTarget, playbook: PlaybookName, scope: ActiveGeographyScope) {
   const matchesTarget = (name: string | null) => researchName(name) === researchName(target.name);
   if (result.industries.some(item => !matchesTarget(item.name)) ||
       result.value_chain_nodes.some(item => !matchesTarget(item.industry_name)) ||
@@ -142,8 +236,12 @@ function validateScopedResearch(result: Research, target: IndustryTarget, playbo
     throw new Error('The deep dive did not return an industry summary and value chain map.');
   }
   if (playbook === 'localMarketHunt') {
-    if (result.companies.some(company => !matchesTarget(company.industry_name) || ![1, 2, 3].includes(company.geographic_tier ?? 0))) {
-      throw new Error('The local hunt returned a company outside the selected industry or region.');
+    for (const company of result.companies) {
+      if (!matchesTarget(company.industry_name)) {
+        throw new Error('The local hunt returned a company outside the selected industry or region.');
+      }
+      const geoError = validateCompanyGeography(company, scope);
+      if (geoError) throw new Error(geoError);
     }
     const companyNames = new Set(result.companies.map(company => researchName(company.name)));
     if (companyNames.has('') || companyNames.size !== result.companies.length ||
@@ -256,12 +354,16 @@ function writeResearch(
       industry_id: previous?.buyer_segment_id && !segmentId ? null : industryId ?? segment?.industry_id,
       buyer_segment_id: segmentId,
     });
-    if (target && name === 'localMarketHunt' && !db.query(`
-      SELECT 1 FROM companies c
-      LEFT JOIN buyer_segments s ON s.id=c.buyer_segment_id
-      WHERE c.id=? AND coalesce(c.industry_id, s.industry_id)=? AND c.geographic_tier IN (1, 2, 3)
-    `).get(id, target.id)) {
-      throw new Error(`The local hunt could not link ${item.name} to the selected industry and region.`);
+    if (target && name === 'localMarketHunt') {
+      const stored = db.query(`
+        SELECT c.name, c.city, c.state, c.geographic_tier, coalesce(c.industry_id, s.industry_id) AS resolved_industry_id
+        FROM companies c
+        LEFT JOIN buyer_segments s ON s.id=c.buyer_segment_id
+        WHERE c.id=?
+      `).get(id) as { name: string; city: string | null; state: string | null; geographic_tier: number | null; resolved_industry_id: string | null } | null;
+      if (!stored || stored.resolved_industry_id !== target.id || validateCompanyGeography(stored, readActiveGeography(db)) !== null) {
+        throw new Error(`The local hunt could not link ${item.name} to the selected industry and region.`);
+      }
     }
     const key = item.name.trim().toLowerCase();
     const aliases = companyAliases.get(key) ?? new Set<string>();
@@ -485,7 +587,11 @@ export function createRunner(db: Database, workspaceDir: string) {
       warnings.push(message);
       emit({ runId: job.id, type: 'warning', message });
     };
-    const profile = db.query("SELECT cbsa_code FROM operator_profile WHERE id='default'").get() as { cbsa_code: string | null } | null;
+    const profile = db
+      .query("SELECT geography_mode, cbsa_code, target_states_json, target_cities_json FROM operator_profile WHERE id='default'")
+      .get() as { geography_mode: string | null; cbsa_code: string | null; target_states_json: string | null; target_cities_json: string | null } | null;
+    const rawMode = profile?.geography_mode?.trim();
+    const mode: GeographyMode = rawMode === 'cities' || rawMode === 'states' || rawMode === 'us_national' ? rawMode : 'local_tiers';
     let census: Awaited<ReturnType<typeof collectCensusForIndustries>>['results'] = [];
     let written = 0;
     let tokens: number | null = null;
@@ -500,18 +606,38 @@ export function createRunner(db: Database, workspaceDir: string) {
       exportWorkspaceState(db, workspaceDir);
       emit({ runId: job.id, type: 'research-checkpoint' });
     };
-    if (profile?.cbsa_code) {
+    if (mode === 'local_tiers') {
+      if (profile?.cbsa_code) {
+        try {
+          const result = await collectCensusForIndustries(profile.cbsa_code, industries, job.abort.signal);
+          census = result.results;
+          if (result.warnings.length) warn(`Census CBP incomplete (${result.warnings.length} codes): ${result.warnings[0]}`);
+          else if (!census.some(item => item.comparison.metro.establishments != null)) warn('Census CBP returned no local establishment counts for the selected industries.');
+        } catch (error) {
+          if (job.abort.signal.aborted) throw error;
+          warn(`Census CBP unavailable: ${error instanceof Error ? error.message : 'Request failed.'}`);
+        }
+      } else {
+        warn('Census CBP unavailable. Configure a CBSA code in the workspace profile.');
+      }
+    } else {
+      const states = parseProfileStrings(profile?.target_states_json);
+      const cities = parseProfileStrings(profile?.target_cities_json);
       try {
-        const result = await collectCensusForIndustries(profile.cbsa_code, industries, job.abort.signal);
+        const result = await collectCensusForIndustries({ mode, cbsa: profile?.cbsa_code, states, cities }, industries, job.abort.signal);
         census = result.results;
         if (result.warnings.length) warn(`Census CBP incomplete (${result.warnings.length} codes): ${result.warnings[0]}`);
-        else if (!census.some(item => item.comparison.metro.establishments != null)) warn('Census CBP returned no local establishment counts for the selected industries.');
+        else if (
+          census.every(item => item.comparison.cbsa === 'US')
+            ? !census.some(item => item.comparison.national.establishments != null)
+            : !census.some(item => item.comparison.metro.establishments != null)
+        ) {
+          warn('Census CBP returned no establishment counts for the selected industries.');
+        }
       } catch (error) {
         if (job.abort.signal.aborted) throw error;
         warn(`Census CBP unavailable: ${error instanceof Error ? error.message : 'Request failed.'}`);
       }
-    } else {
-      warn('Census CBP unavailable. Configure a CBSA code in the workspace profile.');
     }
     written = db.transaction(() => census.reduce((total, item) => total + persistCensusComparison(db, item.comparison, item.industryId, job.id), 0))();
     checkpoint();
@@ -681,7 +807,7 @@ export function createRunner(db: Database, workspaceDir: string) {
         }
         const note = job.name === 'noteCaptureEnrich' ? noteResearchSchema.parse(parsed) : null;
         const research = note ?? researchSchema.parse(parsed);
-        if (job.industry) validateScopedResearch(research, job.industry, job.name);
+        if (job.industry) validateScopedResearch(research, job.industry, job.name, readActiveGeography(db));
         return writeResearch(db, workspaceDir, research, job.id, job.name, note?.field_note, job.industry);
       })();
       committed = true;

@@ -33,8 +33,14 @@ function changes(db:Database,table:string,old:Row|null,incoming:Row,base:Row|nul
     if(key==='id') continue;
     const column=allowed.has(key)?key:allowed.has(`${key}_json`)?`${key}_json`:null;
     if(!column) continue;
-    // This preference defaults to false in databases migrated from packs that omit it.
-    const prior=base?.[key] ?? (table==='operator_profile' && key==='prefer_owner_led_buyers' ? false : null);
+    // Boolean/mode preferences default cleanly in databases migrated from packs that omit them.
+    const defaultPrior =
+      table === 'operator_profile' && (key === 'prefer_owner_led_buyers' || key === 'allow_cold_outreach')
+        ? false
+        : table === 'operator_profile' && key === 'geography_mode'
+          ? 'local_tiers'
+          : null;
+    const prior=base?.[key] ?? defaultPrior;
     if(base && valuesEqual(prior,value)) continue;
     if(old && valuesEqual(dbField(old,key),value)) continue;
     if(old && !authoritative) {

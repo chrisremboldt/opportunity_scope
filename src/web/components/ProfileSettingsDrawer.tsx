@@ -3,6 +3,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, money, obj, post, rows, str } from '../client';
 import Drawer from './Drawer';
 
+type GeographyMode = 'local_tiers' | 'cities' | 'states' | 'us_national';
+
 function parseWeights(raw: unknown): Record<string, Record<string, number> | number> {
   try {
     const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
@@ -10,6 +12,46 @@ function parseWeights(raw: unknown): Record<string, Record<string, number> | num
   } catch {
     return {};
   }
+}
+
+function readJsonList(raw: unknown): string[] {
+  if (Array.isArray(raw)) return raw.map(v => String(v).trim()).filter(Boolean);
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed.map(v => String(v).trim()).filter(Boolean);
+    } catch {
+      return raw.split(/[,;\n]+/).map(v => v.trim()).filter(Boolean);
+    }
+  }
+  return [];
+}
+
+function formatCitiesInput(raw: unknown): string {
+  const list = readJsonList(raw);
+  return list.some(item => item.includes(',')) ? list.join('; ') : list.join(', ');
+}
+
+function parseCitiesInput(raw: string): string[] {
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  if (/[;\n]/.test(trimmed)) {
+    return trimmed.split(/[;\n]+/).map(s => s.trim()).filter(Boolean);
+  }
+  const matches = trimmed.match(/[^,]+,\s*[A-Za-z]{2}(?=\s*,|$)|[^,]+/g);
+  return (matches ?? [trimmed]).map(s => s.trim()).filter(Boolean);
+}
+
+function toFlag(raw: unknown): boolean {
+  return raw === true || raw === 1 || raw === '1';
+}
+
+function numOrNull(raw: string, integerOnly = false): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const n = Number(trimmed);
+  if (!Number.isFinite(n) || n < 0) return null;
+  return integerOnly ? Math.round(n) : n;
 }
 
 export default function ProfileSettingsDrawer({ profile, onClose }: { profile: Record<string, unknown>; onClose: () => void }) {
@@ -22,14 +64,33 @@ export default function ProfileSettingsDrawer({ profile, onClose }: { profile: R
 
   const [message, setMessage] = useState('');
   const [headline, setHeadline] = useState(str(profile.headline));
+  const [geographyMode, setGeographyMode] = useState<GeographyMode>(() => {
+    const mode = str(profile.geography_mode, 'local_tiers');
+    return ['local_tiers', 'cities', 'states', 'us_national'].includes(mode) ? (mode as GeographyMode) : 'local_tiers';
+  });
+  const [targetStates, setTargetStates] = useState(() => readJsonList(profile.target_states ?? profile.target_states_json).join(', '));
+  const [targetCities, setTargetCities] = useState(() => formatCitiesInput(profile.target_cities ?? profile.target_cities_json));
   const [homeCity, setHomeCity] = useState(str(profile.home_city));
   const [homeState, setHomeState] = useState(str(profile.home_state));
   const [regionLabel, setRegionLabel] = useState(str(profile.home_region_label));
+  const [timeZone, setTimeZone] = useState(str(profile.home_time_zone));
   const [cbsaCode, setCbsaCode] = useState(str(profile.cbsa_code));
   const [tier1Radius, setTier1Radius] = useState(str(profile.tier1_radius_minutes, '45'));
   const [tier2Radius, setTier2Radius] = useState(str(profile.tier2_radius_minutes, '90'));
   const [tier3Radius, setTier3Radius] = useState(str(profile.tier3_radius_minutes, '240'));
+  const [tier1Cities, setTier1Cities] = useState(() => formatCitiesInput(profile.tier1_cities ?? profile.tier1_cities_json));
+  const [tier2Cities, setTier2Cities] = useState(() => formatCitiesInput(profile.tier2_cities ?? profile.tier2_cities_json));
+  const [tier3Cities, setTier3Cities] = useState(() => formatCitiesInput(profile.tier3_cities ?? profile.tier3_cities_json));
+  const [minEngagement, setMinEngagement] = useState(profile.min_engagement_usd != null ? String(profile.min_engagement_usd) : '');
+  const [targetEngagement, setTargetEngagement] = useState(profile.target_engagement_usd != null ? String(profile.target_engagement_usd) : '');
+  const [weeklyHours, setWeeklyHours] = useState(profile.weekly_hours_available != null ? String(profile.weekly_hours_available) : '');
   const [budget, setBudget] = useState(str(profile.spendable_bd_budget_usd));
+  const [minEmployees, setMinEmployees] = useState(profile.target_buyer_employee_min != null ? String(profile.target_buyer_employee_min) : '');
+  const [maxEmployees, setMaxEmployees] = useState(profile.target_buyer_employee_max != null ? String(profile.target_buyer_employee_max) : '');
+  const [minRevenue, setMinRevenue] = useState(profile.target_buyer_revenue_min_usd != null ? String(profile.target_buyer_revenue_min_usd) : '');
+  const [maxRevenue, setMaxRevenue] = useState(profile.target_buyer_revenue_max_usd != null ? String(profile.target_buyer_revenue_max_usd) : '');
+  const [preferOwnerLed, setPreferOwnerLed] = useState(() => toFlag(profile.prefer_owner_led_buyers));
+  const [allowColdOutreach, setAllowColdOutreach] = useState(() => toFlag(profile.allow_cold_outreach));
   const [weights, setWeights] = useState(str(profile.scoring_weights_json, '{}'));
   const [minCoverage, setMinCoverage] = useState(() => {
     const w = parseWeights(profile.scoring_weights_json);
@@ -53,18 +114,38 @@ export default function ProfileSettingsDrawer({ profile, onClose }: { profile: R
       parsed.min_coverage_threshold = Math.max(0, Math.min(1, Number(minCoverage) / 100));
       const nextWeights = JSON.stringify(parsed, null, 2);
       setWeights(nextWeights);
+      const parsedStates = targetStates
+        .split(/[\s,;]+/)
+        .map(s => s.trim().toUpperCase())
+        .filter(Boolean);
       await api('/profile', {
         method: 'PUT',
         body: JSON.stringify({
-          headline: headline || null,
-          home_city: homeCity || null,
-          home_state: homeState || null,
-          home_region_label: regionLabel || null,
+          headline: headline.trim() || null,
+          geography_mode: geographyMode,
+          target_states: parsedStates,
+          target_cities: parseCitiesInput(targetCities),
+          home_city: homeCity.trim() || null,
+          home_state: homeState.trim() || null,
+          home_region_label: regionLabel.trim() || null,
+          home_time_zone: timeZone.trim() || null,
           cbsa_code: cbsaCode.trim() || null,
           tier1_radius_minutes: Number(tier1Radius) || 45,
           tier2_radius_minutes: Number(tier2Radius) || 90,
           tier3_radius_minutes: Number(tier3Radius) || 240,
-          spendable_bd_budget_usd: Number(budget),
+          tier1_cities: parseCitiesInput(tier1Cities),
+          tier2_cities: parseCitiesInput(tier2Cities),
+          tier3_cities: parseCitiesInput(tier3Cities),
+          weekly_hours_available: numOrNull(weeklyHours),
+          min_engagement_usd: numOrNull(minEngagement),
+          target_engagement_usd: numOrNull(targetEngagement),
+          target_buyer_employee_min: numOrNull(minEmployees, true),
+          target_buyer_employee_max: numOrNull(maxEmployees, true),
+          target_buyer_revenue_min_usd: numOrNull(minRevenue),
+          target_buyer_revenue_max_usd: numOrNull(maxRevenue),
+          prefer_owner_led_buyers: preferOwnerLed,
+          allow_cold_outreach: allowColdOutreach,
+          spendable_bd_budget_usd: Number(budget) || 0,
           scoring_weights_json: nextWeights,
           operator_thesis_md: thesis,
         }),
@@ -161,7 +242,7 @@ export default function ProfileSettingsDrawer({ profile, onClose }: { profile: R
 
   return (
     <Drawer title="Profile & weights" onClose={onClose}>
-      <p className="drawer-intro">Your operator pack, geography tiers, offerings, and weights parameterize every research run and score.</p>
+      <p className="drawer-intro">Your operator pack, geographic scope, ideal buyer bounds, offerings, and weights parameterize every research run and score.</p>
       <div className="settings-card">
         <span className="meta-label">OPERATOR PACK</span>
         <h3>{str(profile.name, 'Your profile')}</h3>
@@ -176,6 +257,38 @@ export default function ProfileSettingsDrawer({ profile, onClose }: { profile: R
         <input value={headline} onChange={e => setHeadline(e.target.value)} />
       </label>
 
+      <label>
+        Geographic scope
+        <select value={geographyMode} onChange={e => setGeographyMode(e.target.value as GeographyMode)}>
+          <option value="local_tiers">Local drive-time tiers (around home base)</option>
+          <option value="cities">Specific US cities</option>
+          <option value="states">State-by-state</option>
+          <option value="us_national">Entire US (nationwide)</option>
+        </select>
+      </label>
+
+      {geographyMode === 'states' && (
+        <label>
+          Target states
+          <input
+            value={targetStates}
+            onChange={e => setTargetStates(e.target.value)}
+            placeholder="Comma-separated 2-letter codes, e.g. NC, SC, VA"
+          />
+        </label>
+      )}
+
+      {geographyMode === 'cities' && (
+        <label>
+          Target cities
+          <input
+            value={targetCities}
+            onChange={e => setTargetCities(e.target.value)}
+            placeholder="e.g. Raleigh, NC; Charlotte, NC; Atlanta, GA"
+          />
+        </label>
+      )}
+
       <div className="inline-form" style={{ marginBottom: 10 }}>
         <label style={{ flex: 1 }}>
           Home city
@@ -183,7 +296,7 @@ export default function ProfileSettingsDrawer({ profile, onClose }: { profile: R
         </label>
         <label style={{ width: 72 }}>
           State
-          <input value={homeState} onChange={e => setHomeState(e.target.value)} />
+          <input maxLength={2} value={homeState} onChange={e => setHomeState(e.target.value)} />
         </label>
         <label style={{ width: 96 }}>
           CBSA
@@ -191,29 +304,101 @@ export default function ProfileSettingsDrawer({ profile, onClose }: { profile: R
         </label>
       </div>
 
-      <label>
-        Market / region label
-        <input value={regionLabel} onChange={e => setRegionLabel(e.target.value)} />
-      </label>
-
       <div className="inline-form" style={{ marginBottom: 10 }}>
         <label style={{ flex: 1 }}>
-          Tier 1 (min)
-          <input type="number" min="5" value={tier1Radius} onChange={e => setTier1Radius(e.target.value)} />
+          Market / region label
+          <input value={regionLabel} onChange={e => setRegionLabel(e.target.value)} placeholder="e.g. Research Triangle" />
         </label>
         <label style={{ flex: 1 }}>
-          Tier 2 (min)
-          <input type="number" min="15" value={tier2Radius} onChange={e => setTier2Radius(e.target.value)} />
-        </label>
-        <label style={{ flex: 1 }}>
-          Tier 3 (min)
-          <input type="number" min="30" value={tier3Radius} onChange={e => setTier3Radius(e.target.value)} />
+          Time zone
+          <input className="mono" value={timeZone} onChange={e => setTimeZone(e.target.value)} placeholder="America/New_York" />
         </label>
       </div>
 
-      <label>
-        Spendable business development budget (USD)
-        <input type="number" min="0" value={budget} onChange={e => setBudget(e.target.value)} />
+      {geographyMode === 'local_tiers' && (
+        <>
+          <div className="inline-form" style={{ marginBottom: 10 }}>
+            <label style={{ flex: 1 }}>
+              Tier 1 (min)
+              <input type="number" min="5" value={tier1Radius} onChange={e => setTier1Radius(e.target.value)} />
+            </label>
+            <label style={{ flex: 1 }}>
+              Tier 2 (min)
+              <input type="number" min="15" value={tier2Radius} onChange={e => setTier2Radius(e.target.value)} />
+            </label>
+            <label style={{ flex: 1 }}>
+              Tier 3 (min)
+              <input type="number" min="30" value={tier3Radius} onChange={e => setTier3Radius(e.target.value)} />
+            </label>
+          </div>
+          <label>
+            Tier 1 cities
+            <input value={tier1Cities} onChange={e => setTier1Cities(e.target.value)} placeholder="Comma-separated immediate metro cities" />
+          </label>
+          <label>
+            Tier 2 cities
+            <input value={tier2Cities} onChange={e => setTier2Cities(e.target.value)} placeholder="Comma-separated regional cities" />
+          </label>
+          <label>
+            Tier 3 cities
+            <input value={tier3Cities} onChange={e => setTier3Cities(e.target.value)} placeholder="Comma-separated driveable / overnight cities" />
+          </label>
+        </>
+      )}
+
+      <h3>Engagement, capacity &amp; buyer fit</h3>
+      <div className="inline-form" style={{ marginBottom: 10 }}>
+        <label style={{ flex: 1 }}>
+          Minimum engagement (USD)
+          <input type="number" min="0" value={minEngagement} onChange={e => setMinEngagement(e.target.value)} placeholder="e.g. 5000" />
+        </label>
+        <label style={{ flex: 1 }}>
+          Target engagement (USD)
+          <input type="number" min="0" value={targetEngagement} onChange={e => setTargetEngagement(e.target.value)} placeholder="e.g. 25000" />
+        </label>
+      </div>
+
+      <div className="inline-form" style={{ marginBottom: 10 }}>
+        <label style={{ flex: 1 }}>
+          Weekly hours
+          <input type="number" min="0" step="0.5" value={weeklyHours} onChange={e => setWeeklyHours(e.target.value)} placeholder="e.g. 25" />
+        </label>
+        <label style={{ flex: 1 }}>
+          Spendable business development budget (USD)
+          <input type="number" min="0" value={budget} onChange={e => setBudget(e.target.value)} />
+        </label>
+      </div>
+
+      <div className="inline-form" style={{ marginBottom: 10 }}>
+        <label style={{ flex: 1 }}>
+          Min buyer employees
+          <input type="number" min="0" value={minEmployees} onChange={e => setMinEmployees(e.target.value)} placeholder="Optional" />
+        </label>
+        <label style={{ flex: 1 }}>
+          Max buyer employees
+          <input type="number" min="0" value={maxEmployees} onChange={e => setMaxEmployees(e.target.value)} placeholder="Optional" />
+        </label>
+      </div>
+
+      <div className="inline-form" style={{ marginBottom: 10 }}>
+        <label style={{ flex: 1 }}>
+          Min buyer revenue (USD)
+          <input type="number" min="0" value={minRevenue} onChange={e => setMinRevenue(e.target.value)} placeholder="Optional" />
+        </label>
+        <label style={{ flex: 1 }}>
+          Max buyer revenue (USD)
+          <input type="number" min="0" value={maxRevenue} onChange={e => setMaxRevenue(e.target.value)} placeholder="Optional" />
+        </label>
+      </div>
+
+      <label className="coverage-toggle" style={{ display: 'flex', margin: '4px 0 6px' }}>
+        <input type="checkbox" checked={preferOwnerLed} onChange={e => setPreferOwnerLed(e.target.checked)} />
+        <span>Prefer owner-led independent buyers</span>
+      </label>
+
+      <label className="coverage-toggle" style={{ display: 'flex', margin: '0 0 12px' }}>
+        <input type="checkbox" checked={allowColdOutreach} onChange={e => setAllowColdOutreach(e.target.checked)} />
+        <span>Include outbound-reachable buyers (allow cold channels)</span>
       </label>
 
       <label>
@@ -227,7 +412,7 @@ export default function ProfileSettingsDrawer({ profile, onClose }: { profile: R
       </details>
 
       <label>
-        Operator thesis & calibration notes (`pack/operator_thesis.md`)
+        Operator thesis &amp; calibration notes (`pack/operator_thesis.md`)
         <textarea rows={4} value={thesis} onChange={e => setThesis(e.target.value)} />
       </label>
 
@@ -317,7 +502,7 @@ export default function ProfileSettingsDrawer({ profile, onClose }: { profile: R
       {!!status.isGitRepo && (
         <div className="inline-actions">
           <button className="outline" onClick={() => void sync()}>
-            Commit & push workspace
+            Commit &amp; push workspace
           </button>
         </div>
       )}
